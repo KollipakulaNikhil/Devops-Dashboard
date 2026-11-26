@@ -1,0 +1,32 @@
+# Copy to .github/workflows/accesco-pr-checks.yml in every Accesco repository.
+#
+# Repository secrets (or org-level secrets) needed:
+#   ACCESCO_INGEST_TOKEN    project token from the platform (Projects > Settings > Rotate ingest token)
+#   ACCESCO_PLATFORM_TOKEN  only if the devops-platform repo is private and not "internal"
+#   SONAR_TOKEN / SONAR_HOST_URL  optional SonarQube Community Build
+#
+# Then in Settings > Rules, require the status checks
+#   "Accesco PR checks / report"  and  "Accesco PR Report"
+# (or apply them from the platform: Projects > repository > Apply merge policy).
+name: Accesco PR checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  # Scans of the default branch let the platform track vulnerabilities over
+  # time and mark them fixed (Security module). Change "main" if needed.
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * 1" # weekly re-scan for newly published CVEs
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  checks:
+    uses: accesco/devops-platform/.github/workflows/accesco-pr-checks.yml@main
+    with:
+      platform-url: https://devops.accesco.com
+    secrets: inherit

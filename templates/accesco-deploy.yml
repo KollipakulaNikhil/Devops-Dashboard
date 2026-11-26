@@ -1,0 +1,45 @@
+name: Accesco deploy
+on:
+  workflow_dispatch:
+    inputs:
+      environment: { description: "development | staging | production", required: true, type: string }
+      ref: { description: "Git ref or SHA to deploy", required: true, type: string }
+      release_id: { description: "Accesco release id", required: true, type: string }
+      action: { description: "deploy | rollback | restart", required: false, type: string, default: deploy }
+permissions:
+  contents: read
+  packages: read
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }} # GitHub environment protection rules still apply
+    timeout-minutes: 30
+    env:
+      ACCESCO_URL: ${{ vars.ACCESCO_URL }}
+      ACCESCO_INGEST_TOKEN: ${{ secrets.ACCESCO_INGEST_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Report start
+        run: |
+          curl -fsS -X POST "$ACCESCO_URL/api/deployments/callback" \
+            -H "Authorization: Bearer $ACCESCO_INGEST_TOKEN" -H "Content-Type: application/json" \
+            -d "{\"releaseId\":\"${{ inputs.release_id }}\",\"status\":\"IN_PROGRESS\",\"sha\":\"$(git rev-parse HEAD)\",\"runId\":${{ github.run_id }},\"runUrl\":\"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}"
+      - name: Deploy
+        id: deploy
+        run: |
+          echo "Deploying $(git rev-parse --short HEAD) to ${{ inputs.environment }} (${{ inputs.action }})"
+          # Replace with your rollout, for example:
+          # ssh deploy@host "cd /srv/app && IMAGE_TAG=$(git rev-parse HEAD) docker compose pull && docker compose up -d"
+          echo "version=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Report result
+        if: always()
+        run: |
+          STATUS=${{ job.status == 'success' && 'SUCCESS' || 'FAILURE' }}
+          curl -fsS -X POST "$ACCESCO_URL/api/deployments/callback" \
+            -H "Authorization: Bearer $ACCESCO_INGEST_TOKEN" -H "Content-Type: application/json" \
+            -d "{\"releaseId\":\"${{ inputs.release_id }}\",\"status\":\"$STATUS\",\"version\":\"${{ steps.deploy.outputs.version }}\",\"runId\":${{ github.run_id }}}"

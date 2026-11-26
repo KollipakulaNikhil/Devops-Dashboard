@@ -1,0 +1,639 @@
+// Accesco DevOps Platform - data model (Phase 1 + 2: Modules 1-4,
+// plus the pipeline/deployment records the overview dashboard needs).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------- Users & RBAC
+
+enum Role {
+  SUPER_ADMIN
+  DEVOPS_ENGINEER
+  TEAM_LEAD
+  SECURITY_ENGINEER
+  DEVELOPER
+  VIEWER
+}
+
+model User {
+  id                String   @id @default(cuid())
+  githubId          Int?     @unique
+  login             String   @unique
+  name              String?
+  email             String?
+  avatarUrl         String?
+  role              Role     @default(VIEWER)
+  active            Boolean  @default(true)
+  // AES-256-GCM encrypted GitHub user-to-server token. Used so that human
+  // actions (reviews, merges) are attributed to the person, never to the bot.
+  githubTokenEnc    String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  lastLoginAt       DateTime?
+
+  teams             TeamMember[]
+  projectMembers    ProjectMember[]
+  ownedProjects     Project[]       @relation("ProjectOwner")
+  auditLogs         AuditLog[]
+  notifications     Notification[]
+  notificationPrefs NotificationPreference[]
+}
+
+model Team {
+  id          String       @id @default(cuid())
+  name        String       @unique
+  description String?
+  createdAt   DateTime     @default(now())
+  members     TeamMember[]
+  projects    Project[]
+}
+
+model TeamMember {
+  teamId String
+  userId String
+  isLead Boolean @default(false)
+  team   Team    @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([teamId, userId])
+}
+
+// ---------------------------------------------------------------- GitHub
+
+model Installation {
+  id           String       @id @default(cuid())
+  githubId     Int          @unique
+  accountLogin String
+  accountType  String
+  suspended    Boolean      @default(false)
+  createdAt    DateTime     @default(now())
+  repositories Repository[]
+}
+
+model Repository {
+  id             String        @id @default(cuid())
+  githubId       Int           @unique
+  installationId String?
+  installation   Installation? @relation(fields: [installationId], references: [id], onDelete: SetNull)
+  owner          String
+  name           String
+  fullName       String        @unique
+  description    String?
+  private        Boolean       @default(true)
+  defaultBranch  String        @default("main")
+  language       String?
+  htmlUrl        String
+  archived       Boolean       @default(false)
+  pushedAt       DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  projectId      String?
+  project        Project?      @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  pullRequests   PullRequest[]
+  checkReports   CheckReport[]
+  workflowRuns   WorkflowRun[]
+  deployments    Deployment[]
+  commits        Commit[]
+  vulnerabilities Vulnerability[]
+}
+
+model Commit {
+  id           String     @id @default(cuid())
+  sha          String
+  repositoryId String
+  repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  branch       String
+  message      String
+  authorLogin  String?
+  authorName   String?
+  committedAt  DateTime
+  url          String
+
+  @@unique([repositoryId, sha])
+  @@index([repositoryId, committedAt])
+}
+
+// ---------------------------------------------------------------- Projects
+
+enum ProjectStatus {
+  ACTIVE
+  PAUSED
+  ARCHIVED
+}
+
+model Project {
+  id            String          @id @default(cuid())
+  key           String          @unique // short slug e.g. "billing"
+  name          String
+  description   String?
+  status        ProjectStatus   @default(ACTIVE)
+  ownerId       String?
+  owner         User?           @relation("ProjectOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  teamId        String?
+  team          Team?           @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  // Bearer token CI uses to upload consolidated PR reports (stored as SHA-256 hash).
+  ingestTokenHash String?
+  // Integration toggles, e.g. {"prChecks":true,"sonarqube":false,"aiReview":false}
+  integrations  Json            @default("{\"prChecks\":true,\"sonarqube\":false,\"aiReview\":false}")
+  // Security policy used by the merge gate (Module 9). See services/scoring.ts SecurityPolicy.
+  securityPolicy Json?
+  // Workflow file dispatched for deployments, e.g. "accesco-deploy.yml" (Module 6)
+  deployWorkflow String?
+  // Repository the deploy workflow lives in (defaults to the project's first repository)
+  deployRepositoryId String?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  repositories  Repository[]
+  members       ProjectMember[]
+  environments  Environment[]
+  releases      Release[]
+  servers       ServerApp[]
+  monitors      Monitor[]
+}
+
+model ProjectMember {
+  projectId String
+  userId    String
+  // Project-level role overrides the platform role inside this project when higher.
+  role      Role    @default(DEVELOPER)
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([projectId, userId])
+}
+
+enum EnvironmentKind {
+  DEVELOPMENT
+  STAGING
+  PRODUCTION
+}
+
+model Environment {
+  id               String          @id @default(cuid())
+  projectId        String
+  project          Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  kind             EnvironmentKind
+  name             String
+  url              String?
+  branch           String?
+  requiresApproval Boolean         @default(false)
+  // Health endpoint checked after each deployment, e.g. https://app.example.com/health
+  healthUrl        String?
+  serverId         String?
+  server           Server?         @relation(fields: [serverId], references: [id], onDelete: SetNull)
+  createdAt        DateTime        @default(now())
+
+  variables        EnvVar[]
+  releases         Release[]
+
+  @@unique([projectId, kind])
+}
+
+// ---------------------------------------------------------------- Deployments (Module 6)
+
+/// Environment configuration. Secrets are never stored: only a reference to
+/// where the secret lives (a GitHub Actions secret name, Vault path, ...).
+model EnvVar {
+  id            String      @id @default(cuid())
+  environmentId String
+  environment   Environment @relation(fields: [environmentId], references: [id], onDelete: Cascade)
+  key           String
+  value         String?     // plain, non-secret value
+  secretRef     String?     // e.g. "github:secrets.DATABASE_URL" or "vault:kv/app/db"
+  isSecret      Boolean     @default(false)
+  updatedById   String?
+  updatedAt     DateTime    @updatedAt
+
+  @@unique([environmentId, key])
+}
+
+enum ReleaseStatus {
+  PENDING_APPROVAL
+  REJECTED
+  QUEUED
+  IN_PROGRESS
+  SUCCESS
+  FAILURE
+  CANCELLED
+}
+
+enum ReleaseAction {
+  DEPLOY
+  ROLLBACK
+  RESTART
+}
+
+/// A deployment request made through the platform. Production requests wait
+/// for a human approver who is not the requester.
+model Release {
+  id             String        @id @default(cuid())
+  projectId      String
+  project        Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  environmentId  String
+  environment    Environment   @relation(fields: [environmentId], references: [id], onDelete: Cascade)
+  repositoryId   String
+  action         ReleaseAction @default(DEPLOY)
+  ref            String
+  sha            String?
+  version        String?       // image tag / semver reported by the deploy workflow
+  status         ReleaseStatus
+  notes          String?
+  requestedById  String
+  approvedById   String?
+  approvedAt     DateTime?
+  rejectedReason String?
+  rollbackOfId   String?
+  workflowRunId  BigInt?
+  runUrl         String?
+  healthStatus   String?       // healthy | unhealthy | unknown
+  healthDetail   String?
+  createdAt      DateTime      @default(now())
+  startedAt      DateTime?
+  finishedAt     DateTime?
+
+  @@index([projectId, createdAt])
+  @@index([environmentId, status])
+}
+
+// ---------------------------------------------------------------- Servers (Module 7)
+
+model Server {
+  id                 String      @id @default(cuid())
+  name               String      @unique
+  host               String
+  sshUser            String?
+  sshPort            Int         @default(22)
+  // Pinned on first successful connection (trust on first use); mismatches are refused.
+  hostKeySha256      String?
+  // Prometheus scrape targets ("host:port") used as the `instance` label
+  nodeExporterTarget String?
+  cadvisorTarget     String?
+  environment        String?     // development | staging | production
+  tags               String[]    @default([])
+  status             String      @default("unknown") // up | down | unknown
+  lastSeenAt         DateTime?
+  createdAt          DateTime    @default(now())
+
+  apps               ServerApp[]
+  environments       Environment[]
+  monitors           Monitor[]
+}
+
+model ServerApp {
+  serverId      String
+  projectId     String
+  containerName String?
+  server        Server  @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  project       Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@id([serverId, projectId])
+}
+
+// ---------------------------------------------------------------- Monitoring (Module 8)
+
+model Monitor {
+  id                  String         @id @default(cuid())
+  name                String
+  url                 String
+  method              String         @default("GET")
+  expectedStatus      Int            @default(200)
+  intervalSec         Int            @default(60)
+  timeoutMs           Int            @default(10000)
+  enabled             Boolean        @default(true)
+  projectId           String?
+  project             Project?       @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  serverId            String?
+  server              Server?        @relation(fields: [serverId], references: [id], onDelete: SetNull)
+  status              String         @default("unknown") // up | down | unknown
+  consecutiveFailures Int            @default(0)
+  lastCheckedAt       DateTime?
+  lastChangeAt        DateTime?
+  createdAt           DateTime       @default(now())
+  checks              MonitorCheck[]
+}
+
+model MonitorCheck {
+  id        String   @id @default(cuid())
+  monitorId String
+  monitor   Monitor  @relation(fields: [monitorId], references: [id], onDelete: Cascade)
+  ok        Boolean
+  status    Int?
+  latencyMs Int?
+  error     String?
+  checkedAt DateTime @default(now())
+
+  @@index([monitorId, checkedAt])
+}
+
+/// kind = "monitor_down": fires when the monitor is down for `forMinutes`.
+/// kind = "prometheus": fires when the PromQL `query` result `comparator` `threshold` for `forMinutes`.
+model AlertRule {
+  id              String    @id @default(cuid())
+  name            String
+  kind            String
+  query           String?
+  comparator      String    @default(">")
+  threshold       Float?
+  forMinutes      Int       @default(5)
+  severity        String    @default("warning") // info | warning | critical
+  monitorId       String?
+  enabled         Boolean   @default(true)
+  pendingSince    DateTime?
+  lastValue       Float?
+  lastEvaluatedAt DateTime?
+  createdAt       DateTime  @default(now())
+  alerts          Alert[]
+}
+
+model Alert {
+  id         String     @id @default(cuid())
+  ruleId     String?
+  rule       AlertRule? @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+  title      String
+  severity   String
+  status     String     @default("firing") // firing | resolved
+  value      Float?
+  startedAt  DateTime   @default(now())
+  resolvedAt DateTime?
+
+  @@index([status, startedAt])
+}
+
+// ---------------------------------------------------------------- Security (Module 9)
+
+enum VulnStatus {
+  OPEN
+  FIXED
+  IGNORED
+}
+
+/// Deduplicated security finding tracked over time per repository.
+model Vulnerability {
+  id           String          @id @default(cuid())
+  repositoryId String
+  repository   Repository      @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  fingerprint  String
+  category     FindingCategory
+  severity     Severity
+  tool         String
+  ruleId       String?
+  title        String
+  file         String?
+  status       VulnStatus      @default(OPEN)
+  firstSeenAt  DateTime        @default(now())
+  lastSeenAt   DateTime        @default(now())
+  fixedAt      DateTime?
+  ignoredById  String?
+  ignoreReason String?
+
+  @@unique([repositoryId, fingerprint])
+  @@index([status, severity])
+}
+
+// ---------------------------------------------------------------- Notifications (Module 11)
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  title     String
+  body      String?
+  url       String?
+  readAt    DateTime?
+  emailedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, readAt, createdAt])
+}
+
+model NotificationPreference {
+  userId String
+  type   String
+  inApp  Boolean @default(true)
+  email  Boolean @default(false)
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, type])
+}
+
+// ---------------------------------------------------------------- Pull requests
+
+enum PrState {
+  OPEN
+  CLOSED
+  MERGED
+}
+
+model PullRequest {
+  id              String     @id @default(cuid())
+  githubId        BigInt     @unique
+  number          Int
+  repositoryId    String
+  repository      Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  title           String
+  body            String?
+  state           PrState
+  draft           Boolean    @default(false)
+  authorLogin     String
+  authorAvatarUrl String?
+  headRef         String
+  headSha         String
+  baseRef         String
+  htmlUrl         String
+  additions       Int        @default(0)
+  deletions       Int        @default(0)
+  changedFiles    Int        @default(0)
+  mergeable       Boolean?
+  mergeableState  String?    // clean | dirty (conflicts) | blocked | unstable | behind | unknown
+  requestedReviewers String[] @default([])
+  labels          String[]   @default([])
+  openedAt        DateTime
+  closedAt        DateTime?
+  mergedAt        DateTime?
+  firstReviewAt   DateTime?
+  updatedAt       DateTime   @updatedAt
+
+  reviews         PullRequestReview[]
+
+  @@unique([repositoryId, number])
+  @@index([state])
+}
+
+enum ReviewState {
+  APPROVED
+  CHANGES_REQUESTED
+  COMMENTED
+  DISMISSED
+  PENDING
+}
+
+model PullRequestReview {
+  id            String      @id @default(cuid())
+  githubId      BigInt      @unique
+  pullRequestId String
+  pullRequest   PullRequest @relation(fields: [pullRequestId], references: [id], onDelete: Cascade)
+  reviewerLogin String
+  state         ReviewState
+  body          String?
+  submittedAt   DateTime
+}
+
+// ---------------------------------------------------------------- PR checker engine (Module 4)
+
+enum CheckStatus {
+  QUEUED
+  RUNNING
+  PASSED
+  FAILED
+  SKIPPED
+  ERROR
+}
+
+// One consolidated report per (repository, head SHA). Uploaded by the
+// Accesco PR checks workflow; re-runs on new commits create new reports.
+model CheckReport {
+  id            String        @id @default(cuid())
+  repositoryId  String
+  repository    Repository    @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  prNumber      Int?
+  headSha       String
+  branch        String?
+  workflowRunId BigInt?
+  runUrl        String?
+  status        CheckStatus   @default(RUNNING)
+  qualityScore  Int?          // 0-100
+  coverage      Float?        // percent
+  mergeEligible Boolean       @default(false)
+  summary       String?
+  createdAt     DateTime      @default(now())
+  completedAt   DateTime?
+
+  results       CheckResult[]
+  findings      Finding[]
+
+  @@unique([repositoryId, headSha])
+  @@index([repositoryId, prNumber])
+}
+
+model CheckResult {
+  id         String      @id @default(cuid())
+  reportId   String
+  report     CheckReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  key        String      // lint | format | sast | secrets | deps | tests | build | image | license | coverage | duplication | ai-review
+  tool       String      // eslint | prettier | semgrep | gitleaks | osv-scanner | trivy | vitest | ...
+  mandatory  Boolean     @default(true)
+  status     CheckStatus
+  durationMs Int?
+  summary    String?
+  log        String?     // truncated tail of the tool output for failed checks
+  metrics    Json?
+
+  @@unique([reportId, key])
+}
+
+enum Severity {
+  CRITICAL
+  HIGH
+  MEDIUM
+  LOW
+  INFO
+}
+
+enum FindingCategory {
+  SECURITY
+  SECRET
+  DEPENDENCY
+  QUALITY
+  STYLE
+  TEST
+  LICENSE
+  AI_SUGGESTION
+}
+
+model Finding {
+  id        String          @id @default(cuid())
+  reportId  String
+  report    CheckReport     @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  category  FindingCategory
+  severity  Severity
+  tool      String
+  ruleId    String?
+  title     String
+  message   String?
+  file      String?
+  line      Int?
+  advisory  Boolean         @default(false) // AI findings are always advisory
+}
+
+// ---------------------------------------------------------------- CI/CD (fed by GitHub webhooks)
+
+model WorkflowRun {
+  id           String     @id @default(cuid())
+  githubId     BigInt     @unique
+  repositoryId String
+  repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  name         String
+  event        String
+  branch       String?
+  headSha      String
+  status       String     // queued | in_progress | completed
+  conclusion   String?    // success | failure | cancelled | ...
+  htmlUrl      String
+  actorLogin   String?
+  startedAt    DateTime
+  completedAt  DateTime?
+
+  @@index([repositoryId, startedAt])
+}
+
+model Deployment {
+  id           String     @id @default(cuid())
+  githubId     BigInt     @unique
+  repositoryId String
+  repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  environment  String
+  ref          String
+  sha          String
+  state        String     // pending | in_progress | success | failure | error | inactive
+  creatorLogin String?
+  createdAt    DateTime
+  updatedAt    DateTime   @updatedAt
+}
+
+// ---------------------------------------------------------------- Activity & audit
+
+model ActivityEvent {
+  id         String   @id @default(cuid())
+  type       String   // pr.opened, pr.merged, checks.failed, pipeline.failed, ...
+  title      String
+  actorLogin String?
+  repoFullName String?
+  url        String?
+  severity   String   @default("info") // info | success | warning | error
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action    String
+  target    String?
+  metadata  Json?
+  ip        String?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}

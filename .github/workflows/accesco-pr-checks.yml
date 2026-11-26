@@ -1,0 +1,370 @@
+# Accesco automated PR checker (Module 4).
+#
+# Reusable workflow: each Accesco repository calls it from a small caller
+# workflow (see templates/accesco-pr-checks.caller.yml). Every check runs as its
+# own job, so each one shows up as a separate GitHub check. The final "report"
+# job consolidates the results, uploads them to the platform and fails if any
+# mandatory check failed. Make "report" (and/or the "Accesco PR Report" check
+# the platform publishes) a required status check in the branch ruleset.
+#
+# These checks produce evidence only. They never approve a PR.
+name: Accesco PR checks
+
+on:
+  workflow_call:
+    inputs:
+      platform-url:
+        description: Base URL of the Accesco DevOps platform API (e.g. https://devops.accesco.com). Leave empty to skip upload.
+        type: string
+        default: ""
+      platform-repo:
+        description: Repository that hosts these scripts
+        type: string
+        default: accesco/devops-platform
+      platform-ref:
+        type: string
+        default: main
+      node-version:
+        type: string
+        default: "24"
+      semgrep-config:
+        type: string
+        default: p/default
+      fail-on-severity:
+        description: Trivy severities that fail the image/license checks
+        type: string
+        default: CRITICAL,HIGH
+    secrets:
+      ACCESCO_INGEST_TOKEN:
+        required: false
+      ACCESCO_PLATFORM_TOKEN:
+        description: Read token for platform-repo if it is private
+        required: false
+      SONAR_TOKEN:
+        required: false
+      SONAR_HOST_URL:
+        required: false
+  # Dogfooding: the platform repository checks its own PRs too.
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: accesco-pr-checks-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  GITLEAKS_VERSION: 8.28.0
+  OSV_SCANNER_VERSION: 2.2.2
+  TRIVY_VERSION: 0.66.0
+  SEMGREP_VERSION: 1.136.0
+  PLATFORM_REPO: ${{ inputs.platform-repo || 'accesco/devops-platform' }}
+  PLATFORM_REF: ${{ inputs.platform-ref || 'main' }}
+
+jobs:
+  format:
+    name: format (prettier)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with: { repository: "${{ env.PLATFORM_REPO }}", ref: "${{ env.PLATFORM_REF }}", path: .accesco, token: "${{ secrets.ACCESCO_PLATFORM_TOKEN || github.token }}" }
+      - run: mv .accesco "$RUNNER_TEMP/accesco"
+      - uses: actions/setup-node@v5
+        with: { node-version: "${{ inputs.node-version || '24' }}" }
+      - name: Install dependencies
+        run: if [ -f package-lock.json ]; then npm ci --ignore-scripts; fi
+      - name: Prettier
+        run: |
+          bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" format prettier true bash -c '
+            [ -f package.json ] && [ -x node_modules/.bin/prettier ] || exit 78
+            npx prettier --check . --ignore-path .gitignore --ignore-path .prettierignore'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: accesco-format, path: results/, if-no-files-found: ignore, retention-days: 7 }
+
+  lint:
+    name: lint (eslint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with: { repository: "${{ env.PLATFORM_REPO }}", ref: "${{ env.PLATFORM_REF }}", path: .accesco, token: "${{ secrets.ACCESCO_PLATFORM_TOKEN || github.token }}" }
+      - run: mv .accesco "$RUNNER_TEMP/accesco"
+      - uses: actions/setup-node@v5
+        with: { node-version: "${{ inputs.node-version || '24' }}", cache: npm }
+        continue-on-error: true
+      - name: Install dependencies
+        run: if [ -f package-lock.json ]; then npm ci --ignore-scripts; fi
+      - name: ESLint
+        run: |
+          bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" lint eslint true bash -c '
+            [ -f package.json ] && [ -x node_modules/.bin/eslint ] || exit 78
+            npx eslint . --max-warnings=-1 -f json -o results/lint/eslint.json || { npx eslint . --max-warnings=-1; exit 1; }'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: accesco-lint, path: results/, if-no-files-found: ignore, retention-days: 7 }
+
+  tests:
+    name: tests (unit + integration)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with: { repository: "${{ env.PLATFORM_REPO }}", ref: "${{ env.PLATFORM_REF }}", path: .accesco, token: "${{ secrets.ACCESCO_PLATFORM_TOKEN || github.token }}" }
+      - run: mv .accesco "$RUNNER_TEMP/accesco"
+      - uses: actions/setup-node@v5
+        with: { node-version: "${{ inputs.node-version || '24' }}", cache: npm }
+        continue-on-error: true
+      - name: Install dependencies
+        run: if [ -f package-lock.json ]; then npm ci; fi
+      # Repos expose `test:ci` (preferred, should emit coverage/coverage-summary.json
+      # via the json-summary reporter of Jest or Vitest) or plain `test`.
+      - name: Jest / Vitest
+        env: { CI: "true" }
+        run: |
+          bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" tests "jest/vitest" true bash -c '
+            [ -f package.json ] || exit 78
+            if node -e "process.exit(require(\"./package.json\").scripts?.[\"test:ci\"] ? 0 : 1)"; then npm run test:ci
+            elif node -e "process.exit(require(\"./package.json\").scripts?.test ? 0 : 1)"; then npm test
+            else exit 78; fi'
+      - name: Collect coverage
+        if: always()
+        run: |
+          f=$(find . -path ./node_modules -prune -o -name coverage-summary.json -print | head -n1)
+          if [ -n "$f" ]; then mkdir -p results/tests && cp "$f" results/tests/coverage-summary.json; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: accesco-tests, path: results/, if-no-files-found: ignore, retention-days: 7 }
+
+  build:
+    name: build validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with: { repository: "${{ env.PLATFORM_REPO }}", ref: "${{ env.PLATFORM_REF }}", path: .accesco, token: "${{ secrets.ACCESCO_PLATFORM_TOKEN || github.token }}" }
+      - run: mv .accesco "$RUNNER_TEMP/accesco"
+      - uses: actions/setup-node@v5
+        with: { node-version: "${{ inputs.node-version || '24' }}", cache: npm }
+        continue-on-error: true
+      - name: Install dependencies
+        run: if [ -f package-lock.json ]; then npm ci; fi
+      - name: Build
+        run: |
+          bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" build npm true bash -c '
+            [ -f package.json ] || exit 78
+            node -e "process.exit(require(\"./package.json\").scripts?.build ? 0 : 1)" || exit 78
+            npm run build'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: accesco-build, path: results/, if-no-files-found: ignore, retention-days: 7 }
+
+  sast:
+    name: sast (semgrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with: { repository: "${{ env.PLATFORM_REPO }}", ref: "${{ env.PLATFORM_REF }}", path: .accesco, token: "${{ secrets.ACCESCO_PLATFORM_TOKEN || github.token }}" }
+      - run: mv .accesco "$RUNNER_TEMP/accesco"
+      - name: Install Semgrep CE
+        run: pipx install "semgrep==${SEMGREP_VERSION}"
+      - name: Semgrep
+        env: { SEMGREP_CONFIG: "${{ inputs.semgrep-config || 'p/default' }}" }
+        run: |
+          # Report every finding, but fail the check only on ERROR-severity (high) ones.
+          bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" sast semgrep true bash -c '
+            semgrep scan --config "$SEMGREP_CONFIG" --metrics=off --exclude results \
+              --json --output results/sast/semgrep.json . || exit 1
+            node -e "const r=require(\"./results/sast/semgrep.json\").results||[];const n=r.filter(x=>x.extra?.severity===\"ERROR\").length;console.log(n+\" high-severity finding(s) of \"+r.length);process.exit(n?1:0)"'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: accesco-sast, path: results/, if-no-files-found: ignore, retention-days: 7 }
+
+  secrets:
+    name: secrets (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - uses: actions/checkout@v5
+        with: { repository: "${{ env.PLATFORM_REPO }}", ref: "${{ env.PLATFORM_REF }}", path: .accesco, token: "${{ secrets.ACCESCO_PLATFORM_TOKEN || github.token }}" }
+      - run: mv .accesco "$RUNNER_TEMP/accesco"
+      - name: Install Gitleaks
+        run: |
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" | tar -xz -C /usr/local/bin gitleaks
+      - name: Gitleaks (commits in this PR)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          range="${BASE_SHA:+$BASE_SHA..HEAD}"
+          bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" secrets gitleaks true \
+            gitleaks git . ${range:+--log-opts="$range"} --redact --no-banner \
+              --report-format json --report-path results/secrets/gitleaks.json --exit-code 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: accesco-secrets, path: results/, if-no-files-found: ignore, retention-days: 7 }
+
+  deps:
+    name: dependencies (osv-scanner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with: { repository: "${{ env.PLATFORM_REPO }}", ref: "${{ env.PLATFORM_REF }}", path: .accesco, token: "${{ secrets.ACCESCO_PLATFORM_TOKEN || github.token }}" }
+      - run: mv .accesco "$RUNNER_TEMP/accesco"
+      - name: Install OSV-Scanner
+        run: |
+          curl -sSfL -o /usr/local/bin/osv-scanner "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64"
+          chmod +x /usr/local/bin/osv-scanner
+      - name: OSV-Scanner
+        run: |
+          bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" deps osv-scanner true bash -c '
+            osv-scanner scan source -r --format json --output results/deps/osv.json . ; c=$?
+            [ $c -eq 128 ] && exit 78   # no lockfiles found
+            exit $c'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: accesco-deps, path: results/, if-no-files-found: ignore, retention-days: 7 }
+
+  image:
+    name: docker image (trivy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with: { repository: "${{ env.PLATFORM_REPO }}", ref: "${{ env.PLATFORM_REF }}", path: .accesco, token: "${{ secrets.ACCESCO_PLATFORM_TOKEN || github.token }}" }
+      - run: mv .accesco "$RUNNER_TEMP/accesco"
+      - name: Install Trivy
+        run: curl -sSfL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" | tar -xz -C /usr/local/bin trivy
+      - name: Build image and scan
+        env: { SEV: "${{ inputs.fail-on-severity || 'CRITICAL,HIGH' }}" }
+        run: |
+          bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" image trivy false bash -c '
+            [ -f Dockerfile ] || exit 78
+            docker build -t accesco-pr-image:${{ github.sha }} . || exit 1
+            trivy image --quiet --scanners vuln --ignore-unfixed --severity "$SEV" --exit-code 1 \
+              --format json --output results/image/trivy.json accesco-pr-image:${{ github.sha }}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: accesco-image, path: results/, if-no-files-found: ignore, retention-days: 7 }
+
+  license:
+    name: license policy (trivy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with: { repository: "${{ env.PLATFORM_REPO }}", ref: "${{ env.PLATFORM_REF }}", path: .accesco, token: "${{ secrets.ACCESCO_PLATFORM_TOKEN || github.token }}" }
+      - run: mv .accesco "$RUNNER_TEMP/accesco"
+      - name: Install Trivy
+        run: curl -sSfL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" | tar -xz -C /usr/local/bin trivy
+      - name: Trivy license scan
+        env: { SEV: "${{ inputs.fail-on-severity || 'CRITICAL,HIGH' }}" }
+        run: |
+          bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" license trivy false \
+            trivy fs --quiet --scanners license --skip-dirs .accesco --severity "$SEV" --exit-code 1 \
+              --format json --output results/license/trivy.json .
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: accesco-license, path: results/, if-no-files-found: ignore, retention-days: 7 }
+
+  duplication:
+    name: duplicate code (jscpd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with: { repository: "${{ env.PLATFORM_REPO }}", ref: "${{ env.PLATFORM_REF }}", path: .accesco, token: "${{ secrets.ACCESCO_PLATFORM_TOKEN || github.token }}" }
+      - run: mv .accesco "$RUNNER_TEMP/accesco"
+      - uses: actions/setup-node@v5
+        with: { node-version: "${{ inputs.node-version || '24' }}" }
+      - name: jscpd
+        run: |
+          bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" duplication jscpd false \
+            npx --yes jscpd@4 --silent --threshold 10 --reporters json --output results/duplication \
+              --ignore "**/node_modules/**,**/dist/**,**/.next/**,**/.accesco/**,**/results/**,**/*.lock,**/package-lock.json" .
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: accesco-duplication, path: results/, if-no-files-found: ignore, retention-days: 7 }
+
+  sonarqube:
+    name: sonarqube (optional)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+    steps:
+      - uses: actions/checkout@v5
+        if: env.SONAR_TOKEN != ''
+        with: { fetch-depth: 0 }
+      # SonarQube Community Build has no native PR decoration; results are
+      # visible in SonarQube and the scan outcome is reported here.
+      - uses: SonarSource/sonarqube-scan-action@v6
+        if: env.SONAR_TOKEN != ''
+        continue-on-error: true
+
+  report:
+    name: report
+    needs: [format, lint, tests, build, sast, secrets, deps, image, license, duplication]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with: { repository: "${{ env.PLATFORM_REPO }}", ref: "${{ env.PLATFORM_REF }}", path: .accesco, token: "${{ secrets.ACCESCO_PLATFORM_TOKEN || github.token }}" }
+      - run: mv .accesco "$RUNNER_TEMP/accesco"
+      - uses: actions/setup-node@v5
+        with: { node-version: "${{ inputs.node-version || '24' }}" }
+      - uses: actions/download-artifact@v5
+        with: { pattern: accesco-*, path: results, merge-multiple: true }
+        continue-on-error: true
+      - name: Build consolidated report
+        env:
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          node "$RUNNER_TEMP/accesco/scripts/pr-checks/build-report.mjs" results
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: accesco-pr-report, path: "report.json\nsummary.md", retention-days: 30 }
+      - name: Upload to Accesco platform
+        env:
+          PLATFORM_URL: ${{ inputs.platform-url }}
+          INGEST_TOKEN: ${{ secrets.ACCESCO_INGEST_TOKEN }}
+        run: |
+          if [ -z "$PLATFORM_URL" ] || [ -z "$INGEST_TOKEN" ]; then
+            echo "::notice::platform-url or ACCESCO_INGEST_TOKEN not set; skipping upload."
+            exit 0
+          fi
+          status=$(curl -sS -o response.json -w '%{http_code}' -X POST "${PLATFORM_URL%/}/api/checks/report" \
+            -H "Authorization: Bearer ${INGEST_TOKEN}" -H "Content-Type: application/json" --data-binary @report.json)
+          cat response.json; echo
+          if [ "$status" -ge 300 ]; then echo "::warning::Platform upload failed (HTTP $status)"; fi
+      - name: Enforce merge gate
+        run: |
+          if [ "$(cat gate.txt)" != "passed" ]; then
+            echo "::error::Mandatory PR checks failed. Fix the issues and push again. See the job summary."
+            exit 1
+          fi
+          echo "Automated checks passed. Human approval is still required before merging."

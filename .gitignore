@@ -1,0 +1,16 @@
+node_modules/
+.env
+.env.*
+!.env.example
+dist/
+.next/
+out/
+coverage/
+*.pem
+*.log
+.DS_Store
+apps/api/src/generated/
+
+# Local tool settings
+.claude/settings.local.json
+*.tsbuildinfo
