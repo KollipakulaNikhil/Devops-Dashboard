@@ -1,5 +1,6 @@
 # Copy to .github/workflows/accesco-pr-checks.yml in every Accesco repository.
 #
+# Actions variable: ACCESCO_URL (platform URL, e.g. https://devops.example.com)
 # Repository secrets (or org-level secrets) needed:
 #   ACCESCO_INGEST_TOKEN    project token from the platform (Projects > Settings > Rotate ingest token)
 #   ACCESCO_PLATFORM_TOKEN  only if the platform repo is made private
@@ -28,5 +29,7 @@ jobs:
   checks:
     uses: KollipakulaNikhil/Devops-Dashboard/.github/workflows/accesco-pr-checks.yml@main
     with:
-      platform-url: https://devops.accesco.com
+      # Set ACCESCO_URL once as an org (or repo) Actions variable. While it is unset,
+      # the checks still run but the report is not uploaded to the platform.
+      platform-url: ${{ vars.ACCESCO_URL }}
     secrets: inherit
