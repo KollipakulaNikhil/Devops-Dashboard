@@ -102,7 +102,7 @@ export const PIPELINE_TEMPLATES = {
 
 export type TemplateKey = keyof typeof PIPELINE_TEMPLATES;
 
-const PLATFORM_REPO = process.env.ACCESCO_PLATFORM_REPO ?? "accesco/devops-platform";
+const PLATFORM_REPO = process.env.ACCESCO_PLATFORM_REPO ?? "KollipakulaNikhil/Devops-Dashboard";
 
 export function renderTemplate(key: TemplateKey, o: TemplateOptions = {}): string {
   const node = o.nodeVersion ?? "22";

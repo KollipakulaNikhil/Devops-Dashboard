@@ -2,7 +2,7 @@
 #
 # Repository secrets (or org-level secrets) needed:
 #   ACCESCO_INGEST_TOKEN    project token from the platform (Projects > Settings > Rotate ingest token)
-#   ACCESCO_PLATFORM_TOKEN  only if the devops-platform repo is private and not "internal"
+#   ACCESCO_PLATFORM_TOKEN  only if the platform repo is made private
 #   SONAR_TOKEN / SONAR_HOST_URL  optional SonarQube Community Build
 #
 # Then in Settings > Rules, require the status checks
@@ -26,7 +26,7 @@ permissions:
 
 jobs:
   checks:
-    uses: accesco/devops-platform/.github/workflows/accesco-pr-checks.yml@main
+    uses: KollipakulaNikhil/Devops-Dashboard/.github/workflows/accesco-pr-checks.yml@main
     with:
       platform-url: https://devops.accesco.com
     secrets: inherit

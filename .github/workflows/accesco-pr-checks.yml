@@ -20,7 +20,7 @@ on:
       platform-repo:
         description: Repository that hosts these scripts
         type: string
-        default: accesco/devops-platform
+        default: KollipakulaNikhil/Devops-Dashboard
       platform-ref:
         type: string
         default: main
@@ -61,7 +61,7 @@ env:
   OSV_SCANNER_VERSION: 2.2.2
   TRIVY_VERSION: 0.66.0
   SEMGREP_VERSION: 1.136.0
-  PLATFORM_REPO: ${{ inputs.platform-repo || 'accesco/devops-platform' }}
+  PLATFORM_REPO: ${{ inputs.platform-repo || 'KollipakulaNikhil/Devops-Dashboard' }}
   PLATFORM_REF: ${{ inputs.platform-ref || 'main' }}
 
 jobs:
