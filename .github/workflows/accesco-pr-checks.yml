@@ -27,6 +27,10 @@ on:
       node-version:
         type: string
         default: "24"
+      working-directory:
+        description: Folder with package.json and the Dockerfile, when the app isn't at the repository root
+        type: string
+        default: "."
       semgrep-config:
         type: string
         default: p/default
@@ -59,10 +63,13 @@ concurrency:
 env:
   GITLEAKS_VERSION: 8.28.0
   OSV_SCANNER_VERSION: 2.2.2
-  TRIVY_VERSION: 0.66.0
+  # Pinned with its checksum. Update both together.
+  TRIVY_VERSION: 0.76.2
+  TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
   SEMGREP_VERSION: 1.136.0
   PLATFORM_REPO: ${{ inputs.platform-repo || 'KollipakulaNikhil/Devops-Dashboard' }}
   PLATFORM_REF: ${{ inputs.platform-ref || 'main' }}
+  PROJECT_DIR: ${{ inputs.working-directory || '.' }}
 
 jobs:
   format:
@@ -77,10 +84,12 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: "${{ inputs.node-version || '24' }}" }
       - name: Install dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
         run: if [ -f package-lock.json ]; then npm ci --ignore-scripts; fi
       - name: Prettier
         run: |
           bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" format prettier true bash -c '
+            cd "$PROJECT_DIR" || exit 70
             [ -f package.json ] && [ -x node_modules/.bin/prettier ] || exit 78
             npx prettier --check . --ignore-path .gitignore --ignore-path .prettierignore'
       - uses: actions/upload-artifact@v4
@@ -97,15 +106,17 @@ jobs:
         with: { repository: "${{ env.PLATFORM_REPO }}", ref: "${{ env.PLATFORM_REF }}", path: .accesco, token: "${{ secrets.ACCESCO_PLATFORM_TOKEN || github.token }}" }
       - run: mv .accesco "$RUNNER_TEMP/accesco"
       - uses: actions/setup-node@v5
-        with: { node-version: "${{ inputs.node-version || '24' }}", cache: npm }
+        with: { node-version: "${{ inputs.node-version || '24' }}", cache: npm, cache-dependency-path: "${{ env.PROJECT_DIR }}/package-lock.json" }
         continue-on-error: true
       - name: Install dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
         run: if [ -f package-lock.json ]; then npm ci --ignore-scripts; fi
       - name: ESLint
         run: |
           bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" lint eslint true bash -c '
+            cd "$PROJECT_DIR" || exit 70
             [ -f package.json ] && [ -x node_modules/.bin/eslint ] || exit 78
-            npx eslint . --max-warnings=-1 -f json -o results/lint/eslint.json || { npx eslint . --max-warnings=-1; exit 1; }'
+            npx eslint . --max-warnings=-1 -f json -o "$GITHUB_WORKSPACE/results/lint/eslint.json" || { npx eslint . --max-warnings=-1; exit 1; }'
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: accesco-lint, path: results/, if-no-files-found: ignore, retention-days: 7 }
@@ -120,9 +131,10 @@ jobs:
         with: { repository: "${{ env.PLATFORM_REPO }}", ref: "${{ env.PLATFORM_REF }}", path: .accesco, token: "${{ secrets.ACCESCO_PLATFORM_TOKEN || github.token }}" }
       - run: mv .accesco "$RUNNER_TEMP/accesco"
       - uses: actions/setup-node@v5
-        with: { node-version: "${{ inputs.node-version || '24' }}", cache: npm }
+        with: { node-version: "${{ inputs.node-version || '24' }}", cache: npm, cache-dependency-path: "${{ env.PROJECT_DIR }}/package-lock.json" }
         continue-on-error: true
       - name: Install dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
         run: if [ -f package-lock.json ]; then npm ci; fi
       # Repos expose `test:ci` (preferred, should emit coverage/coverage-summary.json
       # via the json-summary reporter of Jest or Vitest) or plain `test`.
@@ -130,6 +142,7 @@ jobs:
         env: { CI: "true" }
         run: |
           bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" tests "jest/vitest" true bash -c '
+            cd "$PROJECT_DIR" || exit 70
             [ -f package.json ] || exit 78
             if node -e "process.exit(require(\"./package.json\").scripts?.[\"test:ci\"] ? 0 : 1)"; then npm run test:ci
             elif node -e "process.exit(require(\"./package.json\").scripts?.test ? 0 : 1)"; then npm test
@@ -137,7 +150,7 @@ jobs:
       - name: Collect coverage
         if: always()
         run: |
-          f=$(find . -path ./node_modules -prune -o -name coverage-summary.json -print | head -n1)
+          f=$(find "$PROJECT_DIR" -name node_modules -prune -o -name coverage-summary.json -print | head -n1)
           if [ -n "$f" ]; then mkdir -p results/tests && cp "$f" results/tests/coverage-summary.json; fi
       - uses: actions/upload-artifact@v4
         if: always()
@@ -153,13 +166,15 @@ jobs:
         with: { repository: "${{ env.PLATFORM_REPO }}", ref: "${{ env.PLATFORM_REF }}", path: .accesco, token: "${{ secrets.ACCESCO_PLATFORM_TOKEN || github.token }}" }
       - run: mv .accesco "$RUNNER_TEMP/accesco"
       - uses: actions/setup-node@v5
-        with: { node-version: "${{ inputs.node-version || '24' }}", cache: npm }
+        with: { node-version: "${{ inputs.node-version || '24' }}", cache: npm, cache-dependency-path: "${{ env.PROJECT_DIR }}/package-lock.json" }
         continue-on-error: true
       - name: Install dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
         run: if [ -f package-lock.json ]; then npm ci; fi
       - name: Build
         run: |
           bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" build npm true bash -c '
+            cd "$PROJECT_DIR" || exit 70
             [ -f package.json ] || exit 78
             node -e "process.exit(require(\"./package.json\").scripts?.build ? 0 : 1)" || exit 78
             npm run build'
@@ -176,15 +191,16 @@ jobs:
       - uses: actions/checkout@v5
         with: { repository: "${{ env.PLATFORM_REPO }}", ref: "${{ env.PLATFORM_REF }}", path: .accesco, token: "${{ secrets.ACCESCO_PLATFORM_TOKEN || github.token }}" }
       - run: mv .accesco "$RUNNER_TEMP/accesco"
-      - name: Install Semgrep CE
-        run: pipx install "semgrep==${SEMGREP_VERSION}"
       - name: Semgrep
         env: { SEMGREP_CONFIG: "${{ inputs.semgrep-config || 'p/default' }}" }
         run: |
           # Report every finding, but fail the check only on ERROR-severity (high) ones.
           bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" sast semgrep true bash -c '
-            semgrep scan --config "$SEMGREP_CONFIG" --metrics=off --exclude results \
-              --json --output results/sast/semgrep.json . || exit 1
+            docker run --rm -v "$PWD:/src" -w /src \
+              -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e "GIT_CONFIG_VALUE_0=*" \
+              "semgrep/semgrep:$SEMGREP_VERSION" \
+              semgrep scan --config "$SEMGREP_CONFIG" --metrics=off --exclude results \
+              --json --output results/sast/semgrep.json . || exit 70
             node -e "const r=require(\"./results/sast/semgrep.json\").results||[];const n=r.filter(x=>x.extra?.severity===\"ERROR\").length;console.log(n+\" high-severity finding(s) of \"+r.length);process.exit(n?1:0)"'
       - uses: actions/upload-artifact@v4
         if: always()
@@ -208,9 +224,12 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           range="${BASE_SHA:+$BASE_SHA..HEAD}"
-          bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" secrets gitleaks true \
-            gitleaks git . ${range:+--log-opts="$range"} --redact --no-banner \
+          RANGE="$range" bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" secrets gitleaks true bash -c '
+            gitleaks git . ${RANGE:+--log-opts="$RANGE"} --redact --no-banner \
               --report-format json --report-path results/secrets/gitleaks.json --exit-code 1
+            code=$?
+            [ -s results/secrets/gitleaks.json ] || exit 70
+            exit $code'
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: accesco-secrets, path: results/, if-no-files-found: ignore, retention-days: 7 }
@@ -233,6 +252,7 @@ jobs:
           bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" deps osv-scanner true bash -c '
             osv-scanner scan source -r --format json --output results/deps/osv.json . ; c=$?
             [ $c -eq 128 ] && exit 78   # no lockfiles found
+            [ $c -le 1 ] && [ -s results/deps/osv.json ] || exit 70
             exit $c'
       - uses: actions/upload-artifact@v4
         if: always()
@@ -248,15 +268,19 @@ jobs:
         with: { repository: "${{ env.PLATFORM_REPO }}", ref: "${{ env.PLATFORM_REF }}", path: .accesco, token: "${{ secrets.ACCESCO_PLATFORM_TOKEN || github.token }}" }
       - run: mv .accesco "$RUNNER_TEMP/accesco"
       - name: Install Trivy
-        run: curl -sSfL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" | tar -xz -C /usr/local/bin trivy
+        run: |
+          curl -sSfL -o /tmp/trivy.tar.gz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  /tmp/trivy.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/trivy.tar.gz -C /usr/local/bin trivy
       - name: Build image and scan
         env: { SEV: "${{ inputs.fail-on-severity || 'CRITICAL,HIGH' }}" }
         run: |
           bash "$RUNNER_TEMP/accesco/scripts/pr-checks/run-check.sh" image trivy false bash -c '
+            cd "$PROJECT_DIR" || exit 70
             [ -f Dockerfile ] || exit 78
             docker build -t accesco-pr-image:${{ github.sha }} . || exit 1
             trivy image --quiet --scanners vuln --ignore-unfixed --severity "$SEV" --exit-code 1 \
-              --format json --output results/image/trivy.json accesco-pr-image:${{ github.sha }}'
+              --format json --output "$GITHUB_WORKSPACE/results/image/trivy.json" accesco-pr-image:${{ github.sha }}'
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: accesco-image, path: results/, if-no-files-found: ignore, retention-days: 7 }
@@ -271,7 +295,10 @@ jobs:
         with: { repository: "${{ env.PLATFORM_REPO }}", ref: "${{ env.PLATFORM_REF }}", path: .accesco, token: "${{ secrets.ACCESCO_PLATFORM_TOKEN || github.token }}" }
       - run: mv .accesco "$RUNNER_TEMP/accesco"
       - name: Install Trivy
-        run: curl -sSfL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" | tar -xz -C /usr/local/bin trivy
+        run: |
+          curl -sSfL -o /tmp/trivy.tar.gz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  /tmp/trivy.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/trivy.tar.gz -C /usr/local/bin trivy
       - name: Trivy license scan
         env: { SEV: "${{ inputs.fail-on-severity || 'CRITICAL,HIGH' }}" }
         run: |

@@ -17,7 +17,10 @@ code=$?
 end=$(date +%s%3N)
 
 if [ "$code" -eq 0 ]; then status="PASSED"; summary="No issues"; else status="FAILED"; summary="${tool} exited with code ${code}"; fi
-# Exit code 127 = tool missing; 78 = check not applicable to this repo.
+# Exit code 127 = tool missing; 78 = check not applicable to this repo;
+# 70 = the tool did not complete. That must be ERROR, never FAILED: the platform
+# treats findings missing from a completed scan as fixed.
+if [ "$code" -eq 70 ]; then status="ERROR"; summary="${tool} did not complete"; fi
 if [ "$code" -eq 78 ]; then status="SKIPPED"; summary="Not applicable to this repository"; fi
 if [ "$code" -eq 127 ]; then status="ERROR"; summary="${tool} is not installed"; fi
 

@@ -17,6 +17,8 @@ const readJson = (p) => {
     return null;
   }
 };
+// Folder the npm checks ran in, relative to the repository root ("" at the root).
+const projectDir = (process.env.PROJECT_DIR ?? "").replace(/^\.(\/|$)/, "").replace(/\/+$/, "");
 const rel = (p) => String(p ?? "").replace(/^\/?(github\/workspace|src|repo)\//, "").replace(process.cwd() + "/", "");
 
 /* ------------------------------------------------------------- check statuses */
@@ -64,7 +66,7 @@ if (existsSync(prettierLog)) {
   for (const line of readFileSync(prettierLog, "utf8").split("\n")) {
     const m = line.match(/^\[warn\]\s+(.+)$/);
     if (m && !/Code style issues/.test(m[1])) {
-      add({ category: "STYLE", severity: "LOW", tool: "prettier", ruleId: "format", title: "File is not formatted", file: m[1].trim() });
+      add({ category: "STYLE", severity: "LOW", tool: "prettier", ruleId: "format", title: "File is not formatted", file: projectDir ? `${projectDir}/${m[1].trim()}` : m[1].trim() });
     }
   }
 }

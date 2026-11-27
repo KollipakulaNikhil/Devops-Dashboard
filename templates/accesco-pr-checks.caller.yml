@@ -32,4 +32,6 @@ jobs:
       # Set ACCESCO_URL once as an org (or repo) Actions variable. While it is unset,
       # the checks still run but the report is not uploaded to the platform.
       platform-url: ${{ vars.ACCESCO_URL }}
+      # If package.json isn't at the repository root, name its folder:
+      # working-directory: app
     secrets: inherit
