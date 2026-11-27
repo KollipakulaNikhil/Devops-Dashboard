@@ -14,8 +14,27 @@ type Finding = ReportInput["findings"][number];
  * Stable identity of a finding across scans. Line numbers are left out on
  * purpose: code moves, the issue doesn't.
  */
-export function fingerprint(f: Pick<Finding, "category" | "tool" | "ruleId" | "file" | "title">) {
-  return sha256([f.category, f.tool, f.ruleId ?? "", f.file ?? "", f.ruleId ? "" : f.title].join("|")).slice(0, 40);
+export function fingerprint(f: Pick<Finding, "category" | "tool" | "title"> & { ruleId?: string | null; file?: string | null }) {
+  // The scanned image is tagged with the commit, which would give every image finding a new identity per commit.
+  const file = (f.file ?? "").replace(/^(accesco-pr-image):[0-9a-f]{7,40}/, "$1");
+  return sha256([f.category, f.tool, f.ruleId ?? "", file, f.ruleId ? "" : f.title].join("|")).slice(0, 40);
+}
+
+/**
+ * Marks what a pull request adds: tracked findings that the default-branch
+ * register doesn't already hold. Ignored vulnerabilities count as known.
+ */
+export function markIntroduced<T extends Parameters<typeof fingerprint>[0] & { advisory: boolean }>(findings: T[], known: ReadonlySet<string>) {
+  return findings.map((f) => ({ ...f, introduced: TRACKED.includes(f.category) && !f.advisory && !known.has(fingerprint(f)) }));
+}
+
+/** Fingerprints already on the default branch of a repository. */
+export async function knownFingerprints(repositoryId: string) {
+  const rows = await prisma.vulnerability.findMany({
+    where: { repositoryId, status: { in: ["OPEN", "IGNORED"] } },
+    select: { fingerprint: true },
+  });
+  return new Set(rows.map((r) => r.fingerprint));
 }
 
 /**

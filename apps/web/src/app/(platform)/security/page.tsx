@@ -3,6 +3,7 @@
 import { Download, EyeOff, RotateCcw, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { Can, useAuth } from "@/components/auth";
+import { CheckReportList } from "@/components/check-reports";
 import { StackedDailyBars, StatTile } from "@/components/charts";
 import { SeverityBadge } from "@/components/status";
 import {
@@ -31,7 +32,7 @@ import { api, type RepositoryItem, type SecurityPolicy, type Severity, type Vuln
 import { useApi } from "@/lib/hooks";
 import { timeAgo } from "@/lib/utils";
 
-type Tab = "overview" | "register" | "policies" | "access";
+type Tab = "overview" | "register" | "pulls" | "policies" | "access";
 const SEVS: Severity[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"] as Severity[];
 
 interface Overview {
@@ -52,7 +53,7 @@ export default function SecurityPage() {
     <>
       <PageHeader
         title="Security"
-        description="Vulnerabilities found on default branches, the policy that blocks merges, and who has access. Scans come from the Accesco PR checks workflow."
+        description="Problems on default branches and in open pull requests, the policy that blocks merges, and who has access. Scans come from the Accesco PR checks workflow."
       />
       <div className="mb-4">
         <Tabs
@@ -60,14 +61,27 @@ export default function SecurityPage() {
           onChange={setTab}
           tabs={[
             { value: "overview", label: "Overview" },
-            { value: "register", label: "Vulnerabilities" },
+            { value: "register", label: "Main branch" },
+            { value: "pulls", label: "Pull requests" },
             { value: "policies", label: "Merge policy" },
             ...(can("audit:read") ? [{ value: "access" as const, label: "Access review" }] : []),
           ]}
         />
       </div>
       {tab === "overview" && <OverviewView onOpen={() => setTab("register")} />}
-      {tab === "register" && <Register />}
+      {tab === "register" && (
+        <div className="space-y-6">
+          <section className="space-y-2">
+            <h2 className="text-sm font-semibold">Latest scan of each main branch</h2>
+            <CheckReportList scope="main" />
+          </section>
+          <section className="space-y-2">
+            <h2 className="text-sm font-semibold">Vulnerabilities on main</h2>
+            <Register />
+          </section>
+        </div>
+      )}
+      {tab === "pulls" && <CheckReportList scope="pr" />}
       {tab === "policies" && <Policies />}
       {tab === "access" && <Access />}
     </>
@@ -101,7 +115,7 @@ function OverviewView({ onOpen }: { onOpen: () => void }) {
       </div>
       {data.coverage.scannedRepositories < data.coverage.repositories && (
         <p className="rounded-lg border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-          Some repositories have never been scanned on their default branch. Add the <b>Accesco PR checks</b> workflow (Pipelines → Templates); it also runs on pushes to main and weekly.
+          Some repositories have never been scanned on their default branch. Add the <b>Accesco PR checks</b> workflow (Pipelines → Templates); it scans main every day at 05:00 India time.
         </p>
       )}
       <div className="grid gap-6 lg:grid-cols-3">

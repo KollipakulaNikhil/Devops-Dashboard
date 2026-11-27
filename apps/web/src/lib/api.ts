@@ -129,6 +129,24 @@ export interface Finding {
   advisory: boolean;
 }
 
+/** One row of GET /checks/latest. */
+export interface LatestReport {
+  reportId: string;
+  repository: { id: string; fullName: string };
+  prNumber: number | null;
+  pullRequest: { id: string; title: string; authorLogin: string } | null;
+  headSha: string;
+  branch: string | null;
+  status: CheckStatus;
+  qualityScore: number | null;
+  completedAt: string;
+  runUrl: string | null;
+  checks: Pick<CheckResult, "key" | "tool" | "status" | "mandatory" | "summary">[];
+  hasBaseline: boolean;
+  findings: Partial<Record<Severity, number>>;
+  alreadyOnMain: number;
+}
+
 export interface PrDetail extends Omit<PrListItem, "checks" | "approvals" | "mergeReady" | "blockers" | "repository"> {
   body: string | null;
   headSha: string;

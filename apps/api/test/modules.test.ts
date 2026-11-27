@@ -6,12 +6,33 @@ import { buildCommand, parseJsonLines } from "../src/services/ssh.js";
 import { parseDispatchInputs } from "../src/routes/pipelines.js";
 import { failedStage, renderTemplate } from "../src/services/pipelines.js";
 import { numberPatch } from "../src/services/ai-review.js";
-import { fingerprint, isDefaultBranchScan } from "../src/services/security.js";
+import { fingerprint, isDefaultBranchScan, markIntroduced } from "../src/services/security.js";
+import { newestPer } from "../src/services/check-overview.js";
 import { buildLogQuery } from "../src/services/observability.js";
 import { compare } from "../src/services/scheduler.js";
 import { needsApproval } from "../src/services/deploy.js";
 
 const pass = (key: string) => ({ key, mandatory: true, status: "PASSED" as const });
+
+describe("pull request findings", () => {
+  const finding = (ruleId: string, extra: object = {}) => ({ category: "DEPENDENCY" as const, tool: "osv-scanner", ruleId, title: ruleId, file: "package-lock.json", advisory: false, ...extra });
+
+  it("marks only tracked findings that the default branch doesn't have", () => {
+    const known = new Set([fingerprint(finding("old"))]);
+    const out = markIntroduced([finding("old"), finding("new"), finding("style", { category: "STYLE" as const }), finding("ai", { advisory: true })], known);
+    expect(out.map((f) => f.introduced)).toEqual([false, true, false, false]);
+  });
+
+  it("treats the same image finding on another commit as the same finding", () => {
+    const image = (sha: string) => finding("CVE-1", { tool: "trivy-image", file: `accesco-pr-image:${sha} (alpine 3.23.4)` });
+    expect(fingerprint(image("a".repeat(40)))).toBe(fingerprint(image("b".repeat(40))));
+  });
+
+  it("keeps the newest report per pull request", () => {
+    const rows = [{ pr: 2, id: "b" }, { pr: 1, id: "c" }, { pr: 2, id: "a" }];
+    expect(newestPer(rows, (r) => String(r.pr)).map((r) => r.id)).toEqual(["b", "c"]);
+  });
+});
 
 describe("security policy in the merge gate", () => {
   const medium = { severity: "MEDIUM" as const, category: "DEPENDENCY" as const, advisory: false };

@@ -14,12 +14,12 @@ name: Accesco PR checks
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  # Scans of the default branch let the platform track vulnerabilities over
-  # time and mark them fixed (Security module). Change "main" if needed.
-  push:
-    branches: [main]
+  # A daily scan of the default branch lets the platform track vulnerabilities
+  # over time and mark them fixed (Security module).
   schedule:
-    - cron: "17 3 * * 1" # weekly re-scan for newly published CVEs
+    - cron: "30 23 * * *" # every day at 05:00 India time (GitHub cron is UTC)
+  # "Run workflow" button, to scan the default branch without waiting.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -34,4 +34,7 @@ jobs:
       platform-url: ${{ vars.ACCESCO_URL }}
       # If package.json isn't at the repository root, name its folder:
       # working-directory: app
-    secrets: inherit
+    # Passed by name: `secrets: inherit` only works within one organization or enterprise.
+    # Add ACCESCO_PLATFORM_TOKEN, SONAR_TOKEN or SONAR_HOST_URL the same way if you use them.
+    secrets:
+      ACCESCO_INGEST_TOKEN: ${{ secrets.ACCESCO_INGEST_TOKEN }}

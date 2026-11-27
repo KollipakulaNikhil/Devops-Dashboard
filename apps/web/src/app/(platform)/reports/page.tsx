@@ -3,6 +3,8 @@
 import { Download, Printer } from "lucide-react";
 import { useState } from "react";
 import { LineSeriesChart, StackedDailyBars, StatTile } from "@/components/charts";
+import { CheckReportList } from "@/components/check-reports";
+import { useAuth } from "@/components/auth";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, ErrorBanner, PageHeader, Select, Spinner, Table, Td, Th } from "@/components/ui";
 import type { ProjectItem } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
@@ -51,6 +53,7 @@ function Dora({ label, value, band, hint }: { label: string; value: string; band
 }
 
 export default function ReportsPage() {
+  const { can } = useAuth();
   const [days, setDays] = useState("90");
   const [projectId, setProjectId] = useState("");
   const projects = useApi<ProjectItem[]>("/projects");
@@ -84,6 +87,13 @@ export default function ReportsPage() {
           </div>
         }
       />
+      {can("checks:read") && (
+        <section className="mb-6 space-y-2 print:hidden">
+          <h2 className="text-sm font-semibold">Pull request check reports</h2>
+          <CheckReportList scope="pr" />
+        </section>
+      )}
+      <h2 className="mb-2 text-sm font-semibold">Engineering metrics</h2>
       <ErrorBanner error={error} />
       {loading && !s ? (
         <div className="flex justify-center py-24">

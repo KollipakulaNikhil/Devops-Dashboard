@@ -179,11 +179,10 @@ jobs:
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  # Scans of the default branch let the platform mark vulnerabilities as fixed.
-  push:
-    branches: [${branches}]
+  # A daily scan of the default branch lets the platform mark vulnerabilities as fixed.
   schedule:
-    - cron: "17 3 * * 1" # weekly re-scan for newly published CVEs
+    - cron: "30 23 * * *" # every day at 05:00 India time (GitHub cron is UTC)
+  workflow_dispatch:
 permissions:
   contents: read
   pull-requests: read
@@ -193,7 +192,8 @@ jobs:
     with:
       platform-url: ${o.platformUrl ?? config.API_URL}
       node-version: "${node}"
-    secrets: inherit
+    secrets:
+      ACCESCO_INGEST_TOKEN: \${{ secrets.ACCESCO_INGEST_TOKEN }}
 `;
     case "accesco-deploy":
       return DEPLOY_TEMPLATE;

@@ -1,9 +1,12 @@
 import { Router } from "express";
+import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { sha256, safeEqual } from "../lib/crypto.js";
 import { HttpError, notFound } from "../lib/http.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import { ingestReport, renderMarkdown, reportSchema } from "../services/checks.js";
+import { latestReports } from "../services/check-overview.js";
+import { knownFingerprints, markIntroduced } from "../services/security.js";
 
 export const checksRouter = Router();
 
@@ -29,11 +32,18 @@ checksRouter.post("/report", async (req, res) => {
   res.status(201).json({ id: report.id, status: report.status, qualityScore: score, gate });
 });
 
+checksRouter.get("/latest", authenticate, requirePermission("checks:read"), async (req, res) => {
+  const { scope } = z.object({ scope: z.enum(["pr", "main"]) }).parse(req.query);
+  res.json(await latestReports(scope));
+});
+
 checksRouter.get("/reports/:id", authenticate, requirePermission("checks:read"), async (req, res) => {
   const report = await prisma.checkReport.findUnique({
     where: { id: String(req.params.id) },
     include: { results: true, findings: true, repository: { select: { fullName: true } } },
   });
   if (!report) throw notFound("Report");
-  res.json({ ...report, markdown: renderMarkdown(report) });
+  // For a pull request, say which findings it adds to what is already on the default branch.
+  const findings = report.prNumber ? markIntroduced(report.findings, await knownFingerprints(report.repositoryId)) : report.findings;
+  res.json({ ...report, findings, markdown: renderMarkdown(report) });
 });

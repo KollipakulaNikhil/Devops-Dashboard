@@ -76,7 +76,8 @@ Then set `PROMETHEUS_URL`, `LOKI_URL` and `GRAFANA_URL` (see `.env.example`).
 
 ## Security (module 9)
 
-- The register is filled from **default-branch** scans only: the PR-checks workflow runs on pushes to `main` and weekly.
+- The register is filled from **default-branch** scans only: the PR-checks workflow scans it every day at 05:00 India time (and when run by hand from the Actions tab). It doesn't run on pushes to `main`.
+- Every pull request is checked when it is opened or updated. **Security → Pull requests** and **Reports** list the latest report of each open one, with the findings it adds to what is already on `main`.
 - A vulnerability that a later scan by the same tool no longer reports is marked fixed automatically. Findings in open PRs appear separately until they merge.
 - Ignoring a vulnerability requires a reason and is audited.
 - **Merge policy** is set per project: the severity threshold, categories, any secret, and an optional minimum quality score.
