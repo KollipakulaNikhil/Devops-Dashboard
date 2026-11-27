@@ -49,6 +49,11 @@ if (env.NODE_ENV === "production" && env.DEV_AUTH_BYPASS) {
   process.exit(1);
 }
 
+if (env.NODE_ENV === "production" && env.GITHUB_CLIENT_ID && !env.GITHUB_ORG) {
+  console.error("GITHUB_ORG is required in production: without it any GitHub account could sign in.");
+  process.exit(1);
+}
+
 function loadPrivateKey(): string | undefined {
   if (env.GITHUB_APP_PRIVATE_KEY_PATH) {
     try {

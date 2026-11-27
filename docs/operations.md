@@ -10,6 +10,22 @@ After changing `.env`, restart the API.
 - Re-run, cancel and dispatch use the GitHub App, which needs **Actions: Read and write**.
 - **Templates** generate workflow YAML and a "Create on GitHub" link. The platform never commits code; a person does.
 
+## Security checks without a public deployment
+
+GitHub Actions can't reach a platform on localhost. Until the platform is deployed, run the security checks on your own machine:
+
+```powershell
+$env:ACCESCO_INGEST_TOKEN = "<the project's ingest token>"
+npm run checks:local -- C:path	oepository
+```
+
+- Needs Docker Desktop and Node. The first run downloads the scanner images and takes longer.
+- Runs Gitleaks (secrets), OSV-Scanner (dependencies), Semgrep (code) and Trivy (licences). Choose some with `--only secrets,deps`. The repository is mounted read-only.
+- The repository must belong to a project in the platform, and the API must be running (`npm run dev:api`). Without a token, the report is only written to your temp folder.
+- A clean checkout of the default branch fills the **Security** register. With uncommitted changes, or on another branch, it doesn't.
+- Add `--pr 12` to show the report against a pull request.
+- Format, lint, tests and build are not run. A local report never makes a pull request mergeable and is not posted to GitHub.
+
 ## Deployments (module 6)
 
 1. Add `templates/accesco-deploy.yml` to the repository as `.github/workflows/accesco-deploy.yml`. Replace the `Deploy` step with your real deploy commands.

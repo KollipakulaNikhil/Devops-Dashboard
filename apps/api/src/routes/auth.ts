@@ -4,7 +4,8 @@ import { config } from "../config.js";
 import { prisma } from "../lib/prisma.js";
 import { encrypt, safeEqual } from "../lib/crypto.js";
 import { HttpError } from "../lib/http.js";
-import { installationOctokit } from "../lib/github.js";
+import { isOrgMember } from "../lib/github.js";
+import { issueSocketToken } from "../lib/realtime.js";
 import { ROLE_LABELS, ROLE_PERMISSIONS } from "../lib/rbac.js";
 import { SESSION_COOKIE, audit, authenticate, issueSession } from "../middleware/auth.js";
 
@@ -55,16 +56,8 @@ authRouter.get("/github/callback", async (req, res) => {
   ).json()) as { id: number; login: string; name: string | null; email: string | null; avatar_url: string };
 
   // Only members of the company GitHub organization may sign in.
-  if (config.GITHUB_ORG && config.githubAppConfigured) {
-    const inst = await prisma.installation.findFirst({ where: { accountLogin: config.GITHUB_ORG } });
-    if (inst) {
-      const octokit = await installationOctokit(inst.githubId);
-      try {
-        await octokit.rest.orgs.checkMembershipForUser({ org: config.GITHUB_ORG, username: ghUser.login });
-      } catch {
-        return res.redirect(`${config.WEB_URL}/login?error=not_member`);
-      }
-    }
+  if (config.GITHUB_ORG && !(await isOrgMember(config.GITHUB_ORG, ghUser.login))) {
+    return res.redirect(`${config.WEB_URL}/login?error=not_member`);
   }
 
   const isFirstUser = (await prisma.user.count({ where: { githubId: { not: null } } })) === 0;
@@ -112,6 +105,11 @@ authRouter.post("/dev-login", async (req, res) => {
 authRouter.post("/logout", (_req, res) => {
   res.clearCookie(SESSION_COOKIE, { path: "/" });
   res.json({ ok: true });
+});
+
+/** Short-lived token for the Socket.IO connection, which may be on another domain than the session cookie. */
+authRouter.get("/socket-token", authenticate, (req, res) => {
+  res.set("Cache-Control", "no-store").json({ token: issueSocketToken(req.user!.id) });
 });
 
 authRouter.get("/me", authenticate, (req, res) => {

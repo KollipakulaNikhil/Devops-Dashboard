@@ -20,6 +20,8 @@ export const SEVERITY_PENALTY: Record<Severity, number> = {
   INFO: 0,
 };
 
+/** Result key marking a report that came from a local security-only scan. */
+export const LOCAL_SCAN_KEY = "local-scan";
 export const FAILED_MANDATORY_PENALTY = 15;
 export const FAILED_OPTIONAL_PENALTY = 5;
 export const COVERAGE_TARGET = 70;
@@ -108,6 +110,9 @@ export function automatedGate(
     reasons.push(`Quality score ${score} is below the project minimum of ${policy.minQualityScore}`);
   }
   if (!results.length) reasons.push("No check report received yet");
+  if (results.some((r) => r.key === LOCAL_SCAN_KEY)) {
+    reasons.push("Only a local security scan exists for this commit; the full CI checks are required to merge");
+  }
 
   return { passed: reasons.length === 0, reasons };
 }

@@ -3,7 +3,7 @@ import type { CheckReport, CheckResult, Finding, Repository } from "@prisma/clie
 import { prisma } from "../lib/prisma.js";
 import { emit, recordActivity } from "../lib/realtime.js";
 import { config } from "../config.js";
-import { automatedGate, qualityScore, resolvePolicy } from "./scoring.js";
+import { automatedGate, LOCAL_SCAN_KEY, qualityScore, resolvePolicy } from "./scoring.js";
 import { octokitForRepo } from "./sync.js";
 import { notify } from "./notify.js";
 import { trackVulnerabilities } from "./security.js";
@@ -20,6 +20,8 @@ export const reportSchema = z.object({
   runUrl: z.string().url().optional(),
   coverage: z.number().min(0).max(100).nullable().optional(),
   final: z.boolean().default(true),
+  /** Set by scripts/pr-checks/run-local.mjs: security checks only, run on a developer machine. */
+  local: z.boolean().default(false),
   results: z
     .array(
       z.object({
@@ -54,6 +56,15 @@ export const reportSchema = z.object({
 
 export type ReportInput = z.infer<typeof reportSchema>;
 
+/** Stored with a local scan so that the merge gate stays closed until CI reports. */
+const LOCAL_SCAN_RESULT: ReportInput["results"][number] = {
+  key: LOCAL_SCAN_KEY,
+  tool: "local",
+  mandatory: false,
+  status: "SKIPPED",
+  summary: "Security checks only. Format, lint, tests and build were not run.",
+};
+
 export async function ingestReport(repository: Repository, input: ReportInput) {
   // AI findings are always advisory regardless of what the uploader says.
   const findings = input.findings.map((f) => ({ ...f, advisory: f.category === "AI_SUGGESTION" ? true : (f.advisory ?? false) }));
@@ -74,8 +85,8 @@ export async function ingestReport(repository: Repository, input: ReportInput) {
       status,
       qualityScore: score,
       coverage: input.coverage ?? null,
-      mergeEligible: input.final && gate.passed,
-      summary: gate.reasons.join("; ") || "All automated checks passed",
+      mergeEligible: !input.local && input.final && gate.passed,
+      summary: gate.reasons.join("; ") || (input.local ? "Local security scan passed" : "All automated checks passed"),
       completedAt: input.final ? new Date() : null,
     } as const;
     const r = await tx.checkReport.upsert({
@@ -88,7 +99,7 @@ export async function ingestReport(repository: Repository, input: ReportInput) {
     // Keep on-demand AI review suggestions (tool "claude"); they are not part of the CI upload.
     await tx.finding.deleteMany({ where: { reportId: r.id, NOT: { tool: "claude", category: "AI_SUGGESTION" } } });
     await tx.checkResult.createMany({
-      data: input.results.map((x) => ({ ...x, reportId: r.id, metrics: x.metrics as object | undefined })),
+      data: [...input.results, ...(input.local ? [LOCAL_SCAN_RESULT] : [])].map((x) => ({ ...x, reportId: r.id, metrics: x.metrics as object | undefined })),
     });
     await tx.finding.createMany({ data: findings.map((f) => ({ ...f, reportId: r.id })) });
     return r;
@@ -115,7 +126,10 @@ export async function ingestReport(repository: Repository, input: ReportInput) {
       severity: status === "PASSED" ? "success" : "error",
       actorLogin: pr?.authorLogin,
     });
-    await publishCheckRun(repository, report.id).catch((err) => console.warn("Could not publish check run:", err.message));
+    // A local scan is never reported to GitHub: it must not satisfy a required status check.
+    if (!input.local) {
+      await publishCheckRun(repository, report.id).catch((err) => console.warn("Could not publish check run:", err.message));
+    }
     if (status === "FAILED" && pr) {
       await notify({
         type: "pr.checks_failed",

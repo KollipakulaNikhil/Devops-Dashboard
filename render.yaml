@@ -1,0 +1,51 @@
+# Render Blueprint: the API and its PostgreSQL database. The web app runs on Vercel.
+# See docs/deploy-render-vercel.md. Values marked `sync: false` are entered in the
+# Render dashboard and are never stored in this repository.
+databases:
+  - name: accesco-db
+    databaseName: accesco_devops
+    plan: free # expires after a limited period; use a paid plan to keep the data
+
+services:
+  - type: web
+    name: accesco-api
+    runtime: docker
+    plan: free # sleeps when idle, which pauses scheduled checks; use a paid plan to avoid that
+    dockerfilePath: ./apps/api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "4000"
+      - key: API_PORT
+        value: "4000"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: accesco-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ENCRYPTION_KEY # 64 hex characters
+        sync: false
+      - key: DEV_AUTH_BYPASS
+        value: "false"
+      - key: WEB_URL # the Vercel address, without a trailing slash
+        sync: false
+      - key: API_URL # this service's address, without a trailing slash
+        sync: false
+      - key: GITHUB_ORG
+        value: AccescoLiving
+      - key: GITHUB_APP_SLUG
+        value: devops-accesco
+      - key: GITHUB_APP_ID
+        sync: false
+      - key: GITHUB_APP_PRIVATE_KEY # contents of the .pem file
+        sync: false
+      - key: GITHUB_WEBHOOK_SECRET
+        sync: false
+      - key: GITHUB_CLIENT_ID
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false

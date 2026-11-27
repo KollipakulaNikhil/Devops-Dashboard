@@ -37,7 +37,14 @@ export function useApi<T>(path: string | null) {
 
 let socket: Socket | null = null;
 function getSocket() {
-  socket ??= io(socketUrl(), { withCredentials: true, transports: ["websocket", "polling"] });
+  socket ??= io(socketUrl(), {
+    withCredentials: true,
+    transports: ["websocket", "polling"],
+    // Fetched through this origin on every (re)connect: the session cookie isn't sent to an API on another domain.
+    auth: (send) => {
+      api<{ token: string }>("/auth/socket-token").then(send, () => send({}));
+    },
+  });
   return socket;
 }
 

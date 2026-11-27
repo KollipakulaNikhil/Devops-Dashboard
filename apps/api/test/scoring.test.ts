@@ -33,6 +33,12 @@ describe("automatedGate", () => {
     expect(automatedGate([pass("lint")], [{ severity: "HIGH", category: "DEPENDENCY", advisory: false }]).passed).toBe(false);
     expect(automatedGate([pass("lint")], [{ severity: "MEDIUM", category: "SECURITY", advisory: false }]).passed).toBe(true);
   });
+
+  it("stays closed when only a local security scan exists", () => {
+    const gate = automatedGate([pass("secrets"), { key: "local-scan", mandatory: false, status: "SKIPPED" }], []);
+    expect(gate.passed).toBe(false);
+    expect(gate.reasons.join()).toContain("local security scan");
+  });
 });
 
 describe("mergeReadiness", () => {

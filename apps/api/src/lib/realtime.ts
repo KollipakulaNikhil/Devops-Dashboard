@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import type { Server as HttpServer } from "node:http";
 import jwt from "jsonwebtoken";
 import { Server } from "socket.io";
@@ -7,19 +8,27 @@ import { SESSION_COOKIE } from "../middleware/auth.js";
 
 let io: Server | null = null;
 
+// A separate key, so a socket token is never accepted as a session.
+const socketKey = () => createHmac("sha256", config.JWT_SECRET).update("socket").digest("hex");
+
+export function issueSocketToken(userId: string) {
+  return jwt.sign({ sub: userId }, socketKey(), { expiresIn: "1m" });
+}
+
 export function initRealtime(server: HttpServer) {
   io = new Server(server, { cors: { origin: allowedOrigin, credentials: true } });
 
   io.use((socket, next) => {
+    const ticket: unknown = socket.handshake.auth?.token;
     const cookie = socket.handshake.headers.cookie ?? "";
-    const token = cookie
+    const session = cookie
       .split(";")
       .map((c) => c.trim())
       .find((c) => c.startsWith(`${SESSION_COOKIE}=`))
       ?.slice(SESSION_COOKIE.length + 1);
-    if (!token) return next(new Error("unauthorized"));
+    if (typeof ticket !== "string" && !session) return next(new Error("unauthorized"));
     try {
-      const { sub } = jwt.verify(decodeURIComponent(token), config.JWT_SECRET) as { sub: string };
+      const { sub } = (typeof ticket === "string" ? jwt.verify(ticket, socketKey()) : jwt.verify(decodeURIComponent(session!), config.JWT_SECRET)) as { sub: string };
       socket.data.userId = sub;
       next();
     } catch {
