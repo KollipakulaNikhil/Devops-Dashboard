@@ -7,7 +7,7 @@ import { audit, requirePermission } from "../middleware/auth.js";
 
 export const usersRouter = Router();
 
-const safeUser = { id: true, login: true, name: true, email: true, avatarUrl: true, role: true, active: true, lastLoginAt: true, createdAt: true } as const;
+const safeUser = { id: true, login: true, name: true, email: true, avatarUrl: true, role: true, active: true, external: true, lastLoginAt: true, createdAt: true } as const;
 
 usersRouter.get("/", requirePermission("users:read"), async (_req, res) => {
   res.json(await prisma.user.findMany({ select: safeUser, orderBy: { login: "asc" } }));
@@ -26,6 +26,9 @@ usersRouter.patch("/:id", requirePermission("users:admin"), async (req, res) => 
     .parse(req.body);
   if (String(req.params.id) === req.user!.id && (input.role && input.role !== "SUPER_ADMIN" || input.active === false)) {
     throw new HttpError(400, "You cannot demote or disable yourself");
+  }
+  if (input.role && (await prisma.user.findUnique({ where: { id: String(req.params.id) }, select: { external: true } }))?.external) {
+    throw new HttpError(400, "Outside collaborators have fixed read-only access. Add them to the GitHub organization to give them a role.");
   }
   const user = await prisma.user.update({ where: { id: String(req.params.id) }, data: input, select: safeUser });
   await audit(req, "user.update", user.login, input);

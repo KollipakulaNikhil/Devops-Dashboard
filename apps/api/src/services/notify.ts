@@ -54,6 +54,7 @@ export async function notify(input: NotifyInput): Promise<number> {
     const users = await prisma.user.findMany({
       where: {
         active: true,
+        external: false,
         OR: [
           ...(input.userIds?.length ? [{ id: { in: input.userIds } }] : []),
           ...(logins.length ? [{ login: { in: logins } }] : []),

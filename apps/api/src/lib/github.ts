@@ -26,19 +26,19 @@ export async function installationOctokit(installationGithubId: number): Promise
 }
 
 /**
- * Whether `username` belongs to the organization. Asks GitHub for the App's
- * installation, so it works on an empty database. Fails closed: any error
- * (App not configured or installed, missing Members permission) means "no".
+ * Whether the user belongs to the organization. False only when GitHub says
+ * they don't; any other failure throws, so a member is never treated as an
+ * outsider because GitHub was unreachable.
  */
 export async function isOrgMember(org: string, username: string): Promise<boolean> {
+  const { data } = await githubApp().octokit.rest.apps.getOrgInstallation({ org });
+  const octokit = await installationOctokit(data.id);
   try {
-    const { data } = await githubApp().octokit.rest.apps.getOrgInstallation({ org });
-    const octokit = await installationOctokit(data.id);
     await octokit.rest.orgs.checkMembershipForUser({ org, username });
     return true;
   } catch (err) {
-    console.warn(`Could not confirm that ${username} belongs to ${org}: ${(err as Error).message}`);
-    return false;
+    if ((err as { status?: number }).status === 404) return false;
+    throw err;
   }
 }
 

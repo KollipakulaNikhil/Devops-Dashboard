@@ -10,7 +10,8 @@ import { useApi } from "@/lib/hooks";
 const ERRORS: Record<string, string> = {
   state: "Sign-in session expired. Please try again.",
   oauth: "GitHub did not complete the sign-in.",
-  not_member: "Your GitHub account is not a member of the Accesco organization.",
+  not_member: "Your GitHub account isn't a member of the Accesco organization or a collaborator on a connected repository.",
+  github_check: "Couldn't confirm your access with GitHub. Please try again.",
   disabled: "Your platform account has been disabled. Contact an administrator.",
 };
 

@@ -7,6 +7,7 @@ import { authenticate, requirePermission } from "../middleware/auth.js";
 import { ingestReport, renderMarkdown, reportSchema } from "../services/checks.js";
 import { latestReports } from "../services/check-overview.js";
 import { knownFingerprints, markIntroduced } from "../services/security.js";
+import { canSeeRepo, repoScope } from "../lib/external-access.js";
 
 export const checksRouter = Router();
 
@@ -34,7 +35,7 @@ checksRouter.post("/report", async (req, res) => {
 
 checksRouter.get("/latest", authenticate, requirePermission("checks:read"), async (req, res) => {
   const { scope } = z.object({ scope: z.enum(["pr", "main"]) }).parse(req.query);
-  res.json(await latestReports(scope));
+  res.json(await latestReports(scope, repoScope(req.user!)));
 });
 
 checksRouter.get("/reports/:id", authenticate, requirePermission("checks:read"), async (req, res) => {
@@ -42,7 +43,7 @@ checksRouter.get("/reports/:id", authenticate, requirePermission("checks:read"),
     where: { id: String(req.params.id) },
     include: { results: true, findings: true, repository: { select: { fullName: true } } },
   });
-  if (!report) throw notFound("Report");
+  if (!report || !canSeeRepo(req.user!, report.repositoryId)) throw notFound("Report");
   // For a pull request, say which findings it adds to what is already on the default branch.
   const findings = report.prNumber ? markIntroduced(report.findings, await knownFingerprints(report.repositoryId)) : report.findings;
   res.json({ ...report, findings, markdown: renderMarkdown(report) });

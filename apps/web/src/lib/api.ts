@@ -41,7 +41,7 @@ export type CheckStatus = "QUEUED" | "RUNNING" | "PASSED" | "FAILED" | "SKIPPED"
 export type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
 
 export interface Me {
-  user: { id: string; login: string; name: string | null; avatarUrl: string | null; role: Role; hasGithubToken: boolean };
+  user: { id: string; login: string; name: string | null; avatarUrl: string | null; role: Role; hasGithubToken: boolean; external: boolean };
   roleLabel: string;
   permissions: string[];
 }
@@ -228,6 +228,7 @@ export interface UserItem {
   avatarUrl: string | null;
   role: Role;
   active: boolean;
+  external: boolean;
   lastLoginAt: string | null;
 }
 

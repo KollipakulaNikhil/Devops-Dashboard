@@ -4,7 +4,9 @@ import type { User } from "@prisma/client";
 import { config } from "../config.js";
 import { prisma } from "../lib/prisma.js";
 import { HttpError } from "../lib/http.js";
-import { can, type Permission } from "../lib/rbac.js";
+import { permissionsFor, type Permission } from "../lib/rbac.js";
+import { externalMayCall } from "../lib/external-access.js";
+import { withFreshAccess } from "../services/external-access.js";
 
 export const SESSION_COOKIE = "accesco_session";
 
@@ -31,14 +33,27 @@ export function issueSession(res: Response, userId: string) {
 export async function authenticate(req: Request, _res: Response, next: NextFunction) {
   const token = req.cookies?.[SESSION_COOKIE] ?? req.header("authorization")?.replace(/^Bearer /, "");
   if (!token) return next(new HttpError(401, "Not signed in"));
+  let sub: string;
   try {
-    const { sub } = jwt.verify(token, config.JWT_SECRET) as { sub: string };
-    const user = await prisma.user.findUnique({ where: { id: sub } });
+    ({ sub } = jwt.verify(token, config.JWT_SECRET) as { sub: string });
+  } catch {
+    return next(new HttpError(401, "Session expired"));
+  }
+  try {
+    let user = await prisma.user.findUnique({ where: { id: sub } });
     if (!user || !user.active) return next(new HttpError(401, "Account disabled or missing"));
+    if (user.external) {
+      if (!externalMayCall(req.method, req.originalUrl)) return next(new HttpError(403, "Not available to outside collaborators"));
+      user = await withFreshAccess(user).catch((err: Error) => {
+        console.warn(`Could not refresh repository access for ${sub}: ${err.message}`);
+        throw new HttpError(503, "Couldn't confirm your repository access with GitHub. Try again shortly.");
+      });
+      if (!user.repoAccess.length) return next(new HttpError(401, "You no longer have access to a connected repository"));
+    }
     req.user = user;
     next();
-  } catch {
-    next(new HttpError(401, "Session expired"));
+  } catch (err) {
+    next(err);
   }
 }
 
@@ -46,7 +61,7 @@ export function requirePermission(...permissions: Permission[]) {
   return (req: Request, _res: Response, next: NextFunction) => {
     const user = req.user;
     if (!user) return next(new HttpError(401, "Not signed in"));
-    const missing = permissions.filter((p) => !can(user.role, p));
+    const missing = permissions.filter((p) => !permissionsFor(user).includes(p));
     if (missing.length) return next(new HttpError(403, `Missing permission: ${missing.join(", ")}`));
     next();
   };

@@ -18,9 +18,13 @@ const countBySeverity = (findings: { severity: Severity }[]) =>
  * The latest report of every open pull request ("pr"), or of every default
  * branch ("main").
  */
-export async function latestReports(scope: "pr" | "main") {
+export async function latestReports(scope: "pr" | "main", repositoryIds: string[] | null = null) {
   const rows = await prisma.checkReport.findMany({
-    where: { completedAt: { not: null }, prNumber: scope === "pr" ? { not: null } : null },
+    where: {
+      completedAt: { not: null },
+      prNumber: scope === "pr" ? { not: null } : null,
+      ...(repositoryIds ? { repositoryId: { in: repositoryIds } } : {}),
+    },
     orderBy: { completedAt: "desc" },
     take: 2000,
     select: { id: true, repositoryId: true, prNumber: true, branch: true, repository: { select: { defaultBranch: true } } },

@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type Request } from "express";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
@@ -6,6 +6,7 @@ import { HttpError, notFound } from "../lib/http.js";
 import { userOctokit } from "../lib/github.js";
 import { emit, recordActivity } from "../lib/realtime.js";
 import { audit, requirePermission } from "../middleware/auth.js";
+import { canSeeRepo, repoScope } from "../lib/external-access.js";
 import { automatedGate, latestReviewPerReviewer, mergeReadiness, resolvePolicy } from "../services/scoring.js";
 import { octokitForRepo, upsertPullRequest, upsertReview, type GhPull, type GhReview } from "../services/sync.js";
 import { runAiReview } from "../services/ai-review.js";
@@ -14,7 +15,9 @@ export const pullRequestsRouter = Router();
 
 pullRequestsRouter.get("/", requirePermission("prs:read"), async (req, res) => {
   const { state = "OPEN", repositoryId, projectId, author, q } = req.query as Record<string, string | undefined>;
+  const scope = repoScope(req.user!);
   const where: Prisma.PullRequestWhereInput = {
+    ...(scope ? { AND: [{ repositoryId: { in: scope } }] } : {}),
     ...(state !== "ALL" ? { state: state as "OPEN" | "CLOSED" | "MERGED" } : {}),
     ...(repositoryId ? { repositoryId } : {}),
     ...(projectId ? { repository: { projectId } } : {}),
@@ -45,6 +48,7 @@ pullRequestsRouter.get("/", requirePermission("prs:read"), async (req, res) => {
       const readiness = mergeReadiness({ gate, state: pr.state, draft: pr.draft, mergeableState: pr.mergeableState, latestReviews: latestReviewPerReviewer(reviews) });
       return {
         ...pr,
+        repository: scope ? { ...pr.repository, project: null } : pr.repository,
         checks: report
           ? { status: report.status, qualityScore: report.qualityScore, coverage: report.coverage, failed: report.results.filter((r) => r.status === "FAILED").length, total: report.results.length }
           : null,
@@ -62,17 +66,18 @@ async function policyFor(projectId: string | null) {
   return resolvePolicy(p?.securityPolicy);
 }
 
-async function loadPr(id: string) {
+/** The pull request in the URL, if the signed-in user may see its repository. */
+async function loadPr(req: Request) {
   const pr = await prisma.pullRequest.findUnique({
-    where: { id },
+    where: { id: String(req.params.id) },
     include: { repository: true, reviews: { orderBy: { submittedAt: "asc" } } },
   });
-  if (!pr) throw notFound("Pull request");
+  if (!pr || !canSeeRepo(req.user!, pr.repositoryId)) throw notFound("Pull request");
   return pr;
 }
 
 pullRequestsRouter.get("/:id", requirePermission("prs:read"), async (req, res) => {
-  const pr = await loadPr(String(req.params.id));
+  const pr = await loadPr(req);
   const [report, history] = await Promise.all([
     prisma.checkReport.findUnique({
       where: { repositoryId_headSha: { repositoryId: pr.repositoryId, headSha: pr.headSha } },
@@ -101,7 +106,7 @@ pullRequestsRouter.get("/:id", requirePermission("prs:read"), async (req, res) =
 
 /** Changed files + unified diff patches, fetched live from GitHub. */
 pullRequestsRouter.get("/:id/files", requirePermission("prs:read"), async (req, res) => {
-  const pr = await loadPr(String(req.params.id));
+  const pr = await loadPr(req);
   const { octokit, owner, repo } = await octokitForRepo(pr.repositoryId);
   const files = await octokit.paginate(octokit.rest.pulls.listFiles, { owner, repo, pull_number: pr.number, per_page: 100 });
   res.json(
@@ -117,7 +122,7 @@ pullRequestsRouter.get("/:id/files", requirePermission("prs:read"), async (req, 
 });
 
 pullRequestsRouter.get("/:id/comments", requirePermission("prs:read"), async (req, res) => {
-  const pr = await loadPr(String(req.params.id));
+  const pr = await loadPr(req);
   const { octokit, owner, repo } = await octokitForRepo(pr.repositoryId);
   const [issueComments, reviewComments] = await Promise.all([
     octokit.paginate(octokit.rest.issues.listComments, { owner, repo, issue_number: pr.number, per_page: 100 }),
@@ -146,7 +151,7 @@ pullRequestsRouter.post("/:id/reviews", requirePermission("prs:review"), async (
   if (input.event !== "APPROVE" && !input.body?.trim() && !input.comments.length) {
     throw new HttpError(400, "A comment is required when requesting changes or commenting");
   }
-  const pr = await loadPr(String(req.params.id));
+  const pr = await loadPr(req);
   if (pr.authorLogin === req.user!.login && input.event === "APPROVE") {
     throw new HttpError(400, "You cannot approve your own pull request");
   }
@@ -168,7 +173,7 @@ pullRequestsRouter.post("/:id/reviews", requirePermission("prs:review"), async (
 
 pullRequestsRouter.post("/:id/reviewers", requirePermission("prs:review"), async (req, res) => {
   const { reviewers } = z.object({ reviewers: z.array(z.string().min(1)).min(1).max(15) }).parse(req.body);
-  const pr = await loadPr(String(req.params.id));
+  const pr = await loadPr(req);
   const octokit = userOctokit(req.user!);
   const { data } = await octokit.rest.pulls.requestReviewers({
     owner: pr.repository.owner,
@@ -183,7 +188,7 @@ pullRequestsRouter.post("/:id/reviewers", requirePermission("prs:review"), async
 
 /** Close (reject) a PR. */
 pullRequestsRouter.post("/:id/close", requirePermission("prs:merge"), async (req, res) => {
-  const pr = await loadPr(String(req.params.id));
+  const pr = await loadPr(req);
   const octokit = userOctokit(req.user!);
   const { data } = await octokit.rest.pulls.update({ owner: pr.repository.owner, repo: pr.repository.name, pull_number: pr.number, state: "closed" });
   await upsertPullRequest(pr.repositoryId, data as unknown as GhPull);
@@ -198,7 +203,7 @@ pullRequestsRouter.post("/:id/close", requirePermission("prs:merge"), async (req
  */
 pullRequestsRouter.post("/:id/merge", requirePermission("prs:merge"), async (req, res) => {
   const { method } = z.object({ method: z.enum(["merge", "squash", "rebase"]).default("squash") }).parse(req.body ?? {});
-  const pr = await loadPr(String(req.params.id));
+  const pr = await loadPr(req);
   const report = await prisma.checkReport.findUnique({
     where: { repositoryId_headSha: { repositoryId: pr.repositoryId, headSha: pr.headSha } },
     include: { results: true, findings: true },
@@ -234,7 +239,7 @@ pullRequestsRouter.post("/:id/merge", requirePermission("prs:merge"), async (req
 
 /** Re-run the PR checks workflow for the PR's latest run. */
 pullRequestsRouter.post("/:id/rerun-checks", requirePermission("checks:rerun"), async (req, res) => {
-  const pr = await loadPr(String(req.params.id));
+  const pr = await loadPr(req);
   const report = await prisma.checkReport.findUnique({
     where: { repositoryId_headSha: { repositoryId: pr.repositoryId, headSha: pr.headSha } },
   });
@@ -252,7 +257,7 @@ pullRequestsRouter.post("/:id/rerun-checks", requirePermission("checks:rerun"), 
  * never change the score or the merge gate, and nothing is posted to GitHub.
  */
 pullRequestsRouter.post("/:id/ai-review", requirePermission("checks:rerun"), async (req, res) => {
-  const pr = await loadPr(String(req.params.id));
+  const pr = await loadPr(req);
   const result = await runAiReview(pr.id, req.user!.login);
   await audit(req, "pr.ai_review", `${pr.repository.fullName}#${pr.number}`, { findings: result.findings, model: result.model, usage: result.usage });
   res.json(result);

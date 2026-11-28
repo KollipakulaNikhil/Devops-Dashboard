@@ -8,11 +8,41 @@ import { failedStage, renderTemplate } from "../src/services/pipelines.js";
 import { numberPatch } from "../src/services/ai-review.js";
 import { fingerprint, isDefaultBranchScan, markIntroduced } from "../src/services/security.js";
 import { newestPer } from "../src/services/check-overview.js";
+import { canSeeRepo, externalMayCall, isOwnAccount, repoScope } from "../src/lib/external-access.js";
+import { permissionsFor } from "../src/lib/rbac.js";
 import { buildLogQuery } from "../src/services/observability.js";
 import { compare } from "../src/services/scheduler.js";
 import { needsApproval } from "../src/services/deploy.js";
 
 const pass = (key: string) => ({ key, mandatory: true, status: "PASSED" as const });
+
+describe("outside collaborators", () => {
+  it("allows only the listed read requests", () => {
+    for (const url of ["/api/auth/me", "/api/pull-requests?state=OPEN", "/api/pull-requests/abc123/files", "/api/repositories/abc123", "/api/checks/latest?scope=pr", "/api/checks/reports/abc123/"]) {
+      expect(externalMayCall("GET", url), url).toBe(true);
+    }
+    for (const url of ["/api/servers", "/api/security/vulnerabilities", "/api/users", "/api/dashboard", "/api/reports/summary", "/api/repositories/github/status", "/api/auth/socket-token", "/api/notifications", "/api/pull-requests/abc123/../../users"]) {
+      expect(externalMayCall("GET", url), url).toBe(false);
+    }
+    expect(externalMayCall("POST", "/api/pull-requests/abc123/reviews")).toBe(false);
+    expect(externalMayCall("POST", "/api/repositories")).toBe(false);
+  });
+
+  it("limits them to their repositories and read permissions, whatever role is stored", () => {
+    const outsider = { external: true, repoAccess: ["a"], role: "SUPER_ADMIN" as const };
+    expect(repoScope(outsider)).toEqual(["a"]);
+    expect([canSeeRepo(outsider, "a"), canSeeRepo(outsider, "b")]).toEqual([true, false]);
+    expect(permissionsFor(outsider)).toEqual(["projects:read", "prs:read", "checks:read"]);
+    expect(repoScope({ external: false, repoAccess: [] })).toBeNull();
+  });
+
+  it("accepts only the company's GitHub account", () => {
+    expect(isOwnAccount("accescoliving", "AccescoLiving")).toBe(true);
+    expect(isOwnAccount("someone-else", "AccescoLiving")).toBe(false);
+    expect(isOwnAccount(undefined, "AccescoLiving")).toBe(false);
+    expect(isOwnAccount("anyone", undefined)).toBe(true);
+  });
+});
 
 describe("pull request findings", () => {
   const finding = (ruleId: string, extra: object = {}) => ({ category: "DEPENDENCY" as const, tool: "osv-scanner", ruleId, title: ruleId, file: "package-lock.json", advisory: false, ...extra });

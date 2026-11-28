@@ -30,7 +30,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
     if (!loading && (error || !data)) router.replace(`/login?next=${encodeURIComponent(pathname)}`);
   }, [loading, error, data, router, pathname]);
 
-  if (loading || !data) {
+  // Outside collaborators only have these pages; the API enforces the same limit.
+  const offLimits = Boolean(data?.user.external) && !/^\/(pull-requests|repositories|reports)(\/|$)/.test(pathname);
+  useEffect(() => {
+    if (offLimits) router.replace("/pull-requests");
+  }, [offLimits, router]);
+
+  if (loading || !data || offLimits) {
     return (
       <div className="flex min-h-screen items-center justify-center">
         <Spinner />

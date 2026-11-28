@@ -4,7 +4,7 @@ import { ArrowLeft, ExternalLink, GitBranch, RefreshCw, ShieldCheck } from "luci
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
-import { Can } from "@/components/auth";
+import { Can, useAuth } from "@/components/auth";
 import { CheckStatusBadge, ScoreBadge } from "@/components/status";
 import { Badge, Button, Card, CardHeader, CardTitle, Empty, ErrorBanner, PageHeader, Spinner } from "@/components/ui";
 import { api, type CheckStatus } from "@/lib/api";
@@ -28,6 +28,7 @@ interface RepoDetail {
 }
 
 export default function RepositoryPage() {
+  const { can } = useAuth();
   const { id } = useParams<{ id: string }>();
   const { data: r, error, loading, reload } = useApi<RepoDetail>(`/repositories/${id}`);
   const branches = useApi<{ name: string; sha: string; protected: boolean }[]>(`/repositories/${id}/branches`);
@@ -57,7 +58,7 @@ export default function RepositoryPage() {
       <Link href="/repositories" className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" /> Repositories</Link>
       <PageHeader
         title={r.fullName}
-        description={<>{r.description ?? "No description"} · {r.language ?? "–"} · {r.project ? <Link className="text-primary hover:underline" href={`/projects/${r.project.key}`}>{r.project.name}</Link> : "unassigned"}</>}
+        description={<>{r.description ?? "No description"} · {r.language ?? "–"}{can("projects:write") || r.project ? <> · {r.project ? <Link className="text-primary hover:underline" href={`/projects/${r.project.key}`}>{r.project.name}</Link> : "unassigned"}</> : null}</>}
         actions={
           <>
             <ScoreBadge score={r.healthScore} label="health " />
@@ -112,18 +113,20 @@ export default function RepositoryPage() {
           </ul>
         </Card>
 
-        <Card>
-          <CardHeader><CardTitle>Pipeline runs</CardTitle></CardHeader>
-          <ul className="divide-y">
-            {r.workflowRuns.length ? r.workflowRuns.map((w) => (
-              <li key={w.id} className="flex items-center gap-2 px-5 py-2.5 text-sm">
-                <Badge tone={w.conclusion === "success" ? "success" : w.conclusion === "failure" ? "danger" : "info"}>{w.conclusion ?? w.status.replace("_", " ")}</Badge>
-                <a href={w.htmlUrl} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">{w.name}</a>
-                <span className="text-xs text-muted-foreground">{timeAgo(w.startedAt)}</span>
-              </li>
-            )) : <Empty title="No pipeline runs" />}
-          </ul>
-        </Card>
+        {can("pipelines:read") && (
+          <Card>
+            <CardHeader><CardTitle>Pipeline runs</CardTitle></CardHeader>
+            <ul className="divide-y">
+              {r.workflowRuns.length ? r.workflowRuns.map((w) => (
+                <li key={w.id} className="flex items-center gap-2 px-5 py-2.5 text-sm">
+                  <Badge tone={w.conclusion === "success" ? "success" : w.conclusion === "failure" ? "danger" : "info"}>{w.conclusion ?? w.status.replace("_", " ")}</Badge>
+                  <a href={w.htmlUrl} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">{w.name}</a>
+                  <span className="text-xs text-muted-foreground">{timeAgo(w.startedAt)}</span>
+                </li>
+              )) : <Empty title="No pipeline runs" />}
+            </ul>
+          </Card>
+        )}
 
         <Card>
           <CardHeader><CardTitle>Check reports</CardTitle></CardHeader>

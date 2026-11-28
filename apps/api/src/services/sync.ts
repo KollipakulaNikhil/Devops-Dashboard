@@ -1,6 +1,8 @@
 import type { Octokit } from "octokit";
 import type { PrState, ReviewState } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
+import { config } from "../config.js";
+import { isOwnAccount } from "../lib/external-access.js";
 import { installationOctokit } from "../lib/github.js";
 import { HttpError } from "../lib/http.js";
 
@@ -144,6 +146,8 @@ export async function syncInstallation(installationGithubId: number) {
   const octokit = await installationOctokit(installationGithubId);
   const { data: inst } = await octokit.rest.apps.getInstallation({ installation_id: installationGithubId });
   const account = inst.account as { login?: string; slug?: string; type?: string } | null;
+  // The App may be public so that collaborators can sign in; installations by others are ignored.
+  if (!isOwnAccount(account?.login ?? account?.slug, config.GITHUB_ORG)) return { installation: null, repositories: 0 };
   const installation = await prisma.installation.upsert({
     where: { githubId: installationGithubId },
     create: {

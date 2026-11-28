@@ -53,6 +53,17 @@ function Dora({ label, value, band, hint }: { label: string; value: string; band
 }
 
 export default function ReportsPage() {
+  const { me } = useAuth();
+  if (!me.user.external) return <MetricsReports />;
+  return (
+    <>
+      <PageHeader title="Check reports" description="The latest checks on open pull requests in your repositories." />
+      <CheckReportList scope="pr" />
+    </>
+  );
+}
+
+function MetricsReports() {
   const { can } = useAuth();
   const [days, setDays] = useState("90");
   const [projectId, setProjectId] = useState("");

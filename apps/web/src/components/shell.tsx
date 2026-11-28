@@ -72,6 +72,17 @@ const NAV: { section: string; items: NavItem[] }[] = [
   },
 ];
 
+const EXTERNAL_NAV: typeof NAV = [
+  {
+    section: "Engineering",
+    items: [
+      { href: "/pull-requests", label: "Pull requests", icon: GitPullRequest },
+      { href: "/repositories", label: "Repositories", icon: FolderGit2 },
+      { href: "/reports", label: "Check reports", icon: BarChart3 },
+    ],
+  },
+];
+
 function useTheme() {
   const [dark, setDark] = useState(false);
   useEffect(() => {
@@ -101,6 +112,8 @@ export function Shell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const { me, can, logout } = useAuth();
   const theme = useTheme();
+  const external = me.user.external;
+  const nav = external ? EXTERNAL_NAV : NAV;
 
   return (
     <div className="flex min-h-screen">
@@ -113,7 +126,7 @@ export function Shell({ children }: { children: ReactNode }) {
           </div>
         </div>
         <nav className="flex-1 overflow-y-auto px-3 pb-4">
-          {NAV.map((group) => (
+          {nav.map((group) => (
             <div key={group.section} className="mt-4">
               <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-widest text-sidebar-foreground/50">{group.section}</div>
               {group.items
@@ -154,7 +167,7 @@ export function Shell({ children }: { children: ReactNode }) {
               <div className="truncate text-sm font-medium text-white">{me.user.name ?? me.user.login}</div>
               <div className="truncate text-[11px] text-sidebar-foreground/60">{me.roleLabel}</div>
             </div>
-            <NotificationBell />
+            {!external && <NotificationBell />}
             <button onClick={theme.toggle} className="rounded p-1 hover:bg-white/10" aria-label="Toggle theme">
               {theme.dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
@@ -169,8 +182,8 @@ export function Shell({ children }: { children: ReactNode }) {
         {/* Mobile top bar */}
         <header className="flex h-14 items-center gap-3 overflow-x-auto border-b bg-card px-4 md:hidden">
           <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary text-xs font-bold text-white">A</div>
-          <div className="shrink-0 text-foreground"><NotificationBell placement="down" /></div>
-          {NAV.flatMap((g) => g.items)
+          {!external && <div className="shrink-0 text-foreground"><NotificationBell placement="down" /></div>}
+          {nav.flatMap((g) => g.items)
             .filter((i) => !i.phase && (!i.permission || can(i.permission)))
             .map((i) => (
               <Link key={i.href} href={i.href} className={cn("shrink-0 text-sm", pathname === i.href ? "font-semibold" : "text-muted-foreground")}>

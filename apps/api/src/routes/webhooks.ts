@@ -5,6 +5,7 @@ import { githubApp } from "../lib/github.js";
 import { emit, recordActivity } from "../lib/realtime.js";
 import { syncInstallation, upsertPullRequest, upsertRepository, upsertReview, type GhPull, type GhRepo, type GhReview } from "../services/sync.js";
 import { notify } from "../services/notify.js";
+import { isOwnAccount } from "../lib/external-access.js";
 import { upsertRun, type GhRun } from "../services/pipelines.js";
 
 export const webhooksRouter = Router();
@@ -46,6 +47,8 @@ async function repoFromPayload(p: Payload) {
 }
 
 export async function handleEvent(event: string, p: Payload) {
+  const owner: string | undefined = p.repository?.owner?.login ?? p.installation?.account?.login;
+  if (owner && !isOwnAccount(owner, config.GITHUB_ORG)) return;
   switch (event) {
     case "installation":
     case "installation_repositories": {

@@ -52,7 +52,9 @@ export default function TeamPage() {
                     </div>
                   </Td>
                   <Td>
-                    {can("users:admin") && u.id !== me.user.id ? (
+                    {u.external ? (
+                      <Badge>Outside collaborator</Badge>
+                    ) : can("users:admin") && u.id !== me.user.id ? (
                       <Select value={u.role} onChange={(e) => update(u.id, { role: e.target.value as Role })} aria-label={`Role for ${u.login}`}>
                         {ROLES.map(([r, l]) => <option key={r} value={r}>{l}</option>)}
                       </Select>

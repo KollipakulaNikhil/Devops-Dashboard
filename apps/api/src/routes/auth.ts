@@ -5,8 +5,9 @@ import { prisma } from "../lib/prisma.js";
 import { encrypt, safeEqual } from "../lib/crypto.js";
 import { HttpError } from "../lib/http.js";
 import { isOrgMember } from "../lib/github.js";
-import { issueSocketToken } from "../lib/realtime.js";
-import { ROLE_LABELS, ROLE_PERMISSIONS } from "../lib/rbac.js";
+import { disconnectUser, issueSocketToken } from "../lib/realtime.js";
+import { collaboratorRepositories } from "../services/external-access.js";
+import { EXTERNAL_LABEL, ROLE_LABELS, permissionsFor } from "../lib/rbac.js";
 import { SESSION_COOKIE, audit, authenticate, issueSession } from "../middleware/auth.js";
 
 export const authRouter = Router();
@@ -55,12 +56,23 @@ authRouter.get("/github/callback", async (req, res) => {
     })
   ).json()) as { id: number; login: string; name: string | null; email: string | null; avatar_url: string };
 
-  // Only members of the company GitHub organization may sign in.
-  if (config.GITHUB_ORG && !(await isOrgMember(config.GITHUB_ORG, ghUser.login))) {
-    return res.redirect(`${config.WEB_URL}/login?error=not_member`);
-  }
+  if (!ghUser.login) return res.redirect(`${config.WEB_URL}/login?error=oauth`);
 
-  const isFirstUser = (await prisma.user.count({ where: { githubId: { not: null } } })) === 0;
+  // Organization members get their platform role. Anyone else must collaborate on a
+  // connected repository, and is then limited to those repositories.
+  let member: boolean;
+  let repoAccess: string[] = [];
+  try {
+    member = !config.GITHUB_ORG || (await isOrgMember(config.GITHUB_ORG, ghUser.login));
+    if (!member) repoAccess = await collaboratorRepositories(ghUser.login);
+  } catch (err) {
+    console.warn(`Could not check GitHub access for ${ghUser.login}: ${(err as Error).message}`);
+    return res.redirect(`${config.WEB_URL}/login?error=github_check`);
+  }
+  if (!member && !repoAccess.length) return res.redirect(`${config.WEB_URL}/login?error=not_member`);
+  const access = { external: !member, repoAccess, accessCheckedAt: new Date() };
+
+  const isFirstUser = (await prisma.user.count({ where: { githubId: { not: null }, external: false } })) === 0;
   const tokenEnc = encrypt(token.access_token, config.ENCRYPTION_KEY);
   const user = await prisma.user.upsert({
     where: { githubId: ghUser.id },
@@ -70,11 +82,13 @@ authRouter.get("/github/callback", async (req, res) => {
       name: ghUser.name,
       email: ghUser.email,
       avatarUrl: ghUser.avatar_url,
-      role: isFirstUser ? "SUPER_ADMIN" : "DEVELOPER",
+      role: !member ? "VIEWER" : isFirstUser ? "SUPER_ADMIN" : "DEVELOPER",
+      ...access,
       githubTokenEnc: tokenEnc,
       lastLoginAt: new Date(),
     },
     update: {
+      ...access,
       login: ghUser.login,
       name: ghUser.name,
       avatarUrl: ghUser.avatar_url,
@@ -86,8 +100,10 @@ authRouter.get("/github/callback", async (req, res) => {
 
   issueSession(res, user.id);
   req.user = user;
-  await audit(req, "auth.login", user.login, { method: "github" });
-  res.redirect(config.WEB_URL);
+  await audit(req, "auth.login", user.login, { method: "github", external: user.external });
+  // Drop live connections opened while this account still had full access.
+  if (user.external) disconnectUser(user.id);
+  res.redirect(user.external ? `${config.WEB_URL}/pull-requests` : config.WEB_URL);
 });
 
 /** Local development only. Signs in as a seeded user without GitHub. */
@@ -116,7 +132,7 @@ authRouter.get("/me", authenticate, (req, res) => {
   const { githubTokenEnc, ...user } = req.user!;
   res.json({
     user: { ...user, hasGithubToken: Boolean(githubTokenEnc) },
-    roleLabel: ROLE_LABELS[user.role],
-    permissions: ROLE_PERMISSIONS[user.role],
+    roleLabel: user.external ? EXTERNAL_LABEL : ROLE_LABELS[user.role],
+    permissions: permissionsFor(user),
   });
 });

@@ -4,14 +4,19 @@ import { prisma } from "../lib/prisma.js";
 import { HttpError, notFound } from "../lib/http.js";
 import { githubApp } from "../lib/github.js";
 import { audit, requirePermission } from "../middleware/auth.js";
+import { canSeeRepo, repoScope } from "../lib/external-access.js";
 import { octokitForRepo, syncInstallation, syncRepository } from "../services/sync.js";
 
 export const repositoriesRouter = Router();
 
 repositoriesRouter.get("/", requirePermission("projects:read"), async (req, res) => {
   const q = (req.query.q as string | undefined)?.trim();
+  const scope = repoScope(req.user!);
   const repos = await prisma.repository.findMany({
-    where: q ? { fullName: { contains: q, mode: "insensitive" } } : undefined,
+    where: {
+      ...(q ? { fullName: { contains: q, mode: "insensitive" } } : {}),
+      ...(scope ? { id: { in: scope } } : {}),
+    },
     orderBy: [{ pushedAt: { sort: "desc", nulls: "last" } }],
     include: {
       project: { select: { id: true, key: true, name: true } },
@@ -23,6 +28,7 @@ repositoriesRouter.get("/", requirePermission("projects:read"), async (req, res)
   res.json(
     repos.map(({ checkReports, workflowRuns, ...r }) => ({
       ...r,
+      project: scope ? null : r.project,
       healthScore: healthScore(checkReports, workflowRuns),
       lastCheck: checkReports[0]?.status ?? null,
     })),
@@ -62,8 +68,8 @@ repositoriesRouter.post("/import", requirePermission("integrations:admin"), asyn
   for await (const { installation } of app.eachInstallation.iterator()) {
     results.push(await syncInstallation(installation.id));
   }
-  await audit(req, "github.import", undefined, { installations: results.length });
-  res.json({ installations: results.length, repositories: results.reduce((s, r) => s + r.repositories, 0) });
+  await audit(req, "github.import", undefined, { installations: results.filter((r) => r.installation).length });
+  res.json({ installations: results.filter((r) => r.installation).length, repositories: results.reduce((s, r) => s + r.repositories, 0) });
 });
 
 repositoriesRouter.get("/:id", requirePermission("projects:read"), async (req, res) => {
@@ -77,12 +83,19 @@ repositoriesRouter.get("/:id", requirePermission("projects:read"), async (req, r
       checkReports: { orderBy: { createdAt: "desc" }, take: 10, select: { id: true, qualityScore: true, status: true, prNumber: true, headSha: true, createdAt: true } },
     },
   });
-  if (!repo) throw notFound("Repository");
-  res.json({ ...repo, healthScore: healthScore(repo.checkReports, repo.workflowRuns) });
+  if (!repo || !canSeeRepo(req.user!, repo.id)) throw notFound("Repository");
+  const external = req.user!.external;
+  res.json({
+    ...repo,
+    project: external ? null : repo.project,
+    workflowRuns: external ? [] : repo.workflowRuns,
+    healthScore: healthScore(repo.checkReports, repo.workflowRuns),
+  });
 });
 
 /** Live branch list incl. protection status (straight from GitHub). */
 repositoriesRouter.get("/:id/branches", requirePermission("projects:read"), async (req, res) => {
+  if (!canSeeRepo(req.user!, String(req.params.id))) throw notFound("Repository");
   const { octokit, owner, repo } = await octokitForRepo(String(req.params.id));
   const branches = await octokit.paginate(octokit.rest.repos.listBranches, { owner, repo, per_page: 100 });
   res.json(branches.map((b) => ({ name: b.name, sha: b.commit.sha, protected: b.protected })));

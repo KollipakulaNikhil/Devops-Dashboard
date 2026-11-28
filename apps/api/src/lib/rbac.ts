@@ -91,6 +91,12 @@ export const ROLE_LABELS: Record<Role, string> = {
   VIEWER: "Viewer",
 };
 
+/** Outside collaborators: read-only, whatever role is stored. See lib/external-access.ts. */
+const EXTERNAL_PERMISSIONS: readonly Permission[] = ["projects:read", "prs:read", "checks:read"];
+export const EXTERNAL_LABEL = "Outside collaborator";
+
+export const permissionsFor = (user: { role: Role; external: boolean }) => (user.external ? EXTERNAL_PERMISSIONS : ROLE_PERMISSIONS[user.role]);
+
 export function can(role: Role, permission: Permission): boolean {
   return ROLE_PERMISSIONS[role].includes(permission);
 }
