@@ -59,7 +59,7 @@ In the App's settings (see `github-app.md` for permissions):
 ## 4. First sign-in
 
 1. Open the Vercel address and sign in with GitHub **yourself first**: the first account becomes Super Admin.
-2. Members of the `GITHUB_ORG` organization get a platform role. Other people can sign in only if they collaborate on a synced repository: they get read-only pull requests and check reports for those repositories.
+2. Members of the `GITHUB_ORG` organization get a platform role, and its GitHub admins are Super Admin for as long as they stay admins. Other people can sign in only if they collaborate on a synced repository: they see pull requests and check reports for those repositories, read-only unless an administrator makes them Developer on **Team & access** (reviews and re-running checks).
    - For them to sign in, the GitHub App must be public (App settings → **Advanced** → **Make public**), otherwise GitHub shows them a 404. Installations by other accounts are ignored.
    - Their access is checked against GitHub again every 10 minutes.
 3. Sync repositories from GitHub and create your projects.

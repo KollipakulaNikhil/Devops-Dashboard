@@ -229,6 +229,8 @@ export interface UserItem {
   role: Role;
   active: boolean;
   external: boolean;
+  externalRole: Role;
+  orgAdmin: boolean;
   lastLoginAt: string | null;
 }
 

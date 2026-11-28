@@ -40,6 +40,10 @@ model User {
   external          Boolean   @default(false)
   repoAccess        String[]  @default([]) // repository ids, refreshed from GitHub
   accessCheckedAt   DateTime?
+  externalRole      Role      @default(VIEWER) // outside collaborators: VIEWER or DEVELOPER
+  // Organization admins on GitHub are Super Admin while they stay admins.
+  orgAdmin           Boolean  @default(false)
+  roleBeforeOrgAdmin Role?
 
   teams             TeamMember[]
   projectMembers    ProjectMember[]

@@ -4,10 +4,10 @@ import { config } from "../config.js";
 import { prisma } from "../lib/prisma.js";
 import { encrypt, safeEqual } from "../lib/crypto.js";
 import { HttpError } from "../lib/http.js";
-import { isOrgMember } from "../lib/github.js";
+import { orgRole } from "../lib/github.js";
 import { disconnectUser, issueSocketToken } from "../lib/realtime.js";
 import { collaboratorRepositories } from "../services/external-access.js";
-import { EXTERNAL_LABEL, ROLE_LABELS, permissionsFor } from "../lib/rbac.js";
+import { orgAdminRole, permissionsFor, roleLabelFor } from "../lib/rbac.js";
 import { SESSION_COOKIE, audit, authenticate, issueSession } from "../middleware/auth.js";
 
 export const authRouter = Router();
@@ -61,9 +61,12 @@ authRouter.get("/github/callback", async (req, res) => {
   // Organization members get their platform role. Anyone else must collaborate on a
   // connected repository, and is then limited to those repositories.
   let member: boolean;
+  let admin = false;
   let repoAccess: string[] = [];
   try {
-    member = !config.GITHUB_ORG || (await isOrgMember(config.GITHUB_ORG, ghUser.login));
+    const role = config.GITHUB_ORG ? await orgRole(config.GITHUB_ORG, ghUser.login) : "member";
+    member = role !== null;
+    admin = role === "admin";
     if (!member) repoAccess = await collaboratorRepositories(ghUser.login);
   } catch (err) {
     console.warn(`Could not check GitHub access for ${ghUser.login}: ${(err as Error).message}`);
@@ -74,6 +77,13 @@ authRouter.get("/github/callback", async (req, res) => {
 
   const isFirstUser = (await prisma.user.count({ where: { githubId: { not: null }, external: false } })) === 0;
   const tokenEnc = encrypt(token.access_token, config.ENCRYPTION_KEY);
+  const existing = await prisma.user.findUnique({ where: { githubId: ghUser.id }, select: { role: true, orgAdmin: true, roleBeforeOrgAdmin: true } });
+  const current = existing ?? {
+    role: !member ? ("VIEWER" as const) : isFirstUser ? ("SUPER_ADMIN" as const) : ("DEVELOPER" as const),
+    orgAdmin: false,
+    roleBeforeOrgAdmin: null,
+  };
+  const adminRole = orgAdminRole(current, admin);
   const user = await prisma.user.upsert({
     where: { githubId: ghUser.id },
     create: {
@@ -82,12 +92,14 @@ authRouter.get("/github/callback", async (req, res) => {
       name: ghUser.name,
       email: ghUser.email,
       avatarUrl: ghUser.avatar_url,
-      role: !member ? "VIEWER" : isFirstUser ? "SUPER_ADMIN" : "DEVELOPER",
+      role: current.role,
+      ...adminRole,
       ...access,
       githubTokenEnc: tokenEnc,
       lastLoginAt: new Date(),
     },
     update: {
+      ...adminRole,
       ...access,
       login: ghUser.login,
       name: ghUser.name,
@@ -132,7 +144,7 @@ authRouter.get("/me", authenticate, (req, res) => {
   const { githubTokenEnc, ...user } = req.user!;
   res.json({
     user: { ...user, hasGithubToken: Boolean(githubTokenEnc) },
-    roleLabel: user.external ? EXTERNAL_LABEL : ROLE_LABELS[user.role],
+    roleLabel: roleLabelFor(user),
     permissions: permissionsFor(user),
   });
 });

@@ -9,7 +9,7 @@ import { numberPatch } from "../src/services/ai-review.js";
 import { fingerprint, isDefaultBranchScan, markIntroduced } from "../src/services/security.js";
 import { newestPer } from "../src/services/check-overview.js";
 import { canSeeRepo, externalMayCall, isOwnAccount, repoScope } from "../src/lib/external-access.js";
-import { permissionsFor } from "../src/lib/rbac.js";
+import { orgAdminRole, permissionsFor } from "../src/lib/rbac.js";
 import { buildLogQuery } from "../src/services/observability.js";
 import { compare } from "../src/services/scheduler.js";
 import { needsApproval } from "../src/services/deploy.js";
@@ -29,11 +29,32 @@ describe("outside collaborators", () => {
   });
 
   it("limits them to their repositories and read permissions, whatever role is stored", () => {
-    const outsider = { external: true, repoAccess: ["a"], role: "SUPER_ADMIN" as const };
+    const outsider = { external: true, repoAccess: ["a"], role: "SUPER_ADMIN" as const, externalRole: "VIEWER" as const };
     expect(repoScope(outsider)).toEqual(["a"]);
     expect([canSeeRepo(outsider, "a"), canSeeRepo(outsider, "b")]).toEqual([true, false]);
     expect(permissionsFor(outsider)).toEqual(["projects:read", "prs:read", "checks:read"]);
     expect(repoScope({ external: false, repoAccess: [] })).toBeNull();
+  });
+
+  it("lets a collaborator made Developer review and re-run checks, nothing more", () => {
+    const developer = { external: true, role: "VIEWER" as const, externalRole: "DEVELOPER" as const };
+    expect(permissionsFor(developer)).toEqual(["projects:read", "prs:read", "checks:read", "prs:review", "checks:rerun"]);
+    expect(externalMayCall("POST", "/api/pull-requests/abc/reviews", "DEVELOPER")).toBe(true);
+    expect(externalMayCall("POST", "/api/pull-requests/abc/rerun-checks", "DEVELOPER")).toBe(true);
+    for (const url of ["/api/pull-requests/abc/merge", "/api/pull-requests/abc/close", "/api/pull-requests/abc/ai-review", "/api/pull-requests/abc/reviewers", "/api/repositories/abc/sync", "/api/deployments"]) {
+      expect(externalMayCall("POST", url, "DEVELOPER"), url).toBe(false);
+    }
+    expect(externalMayCall("GET", "/api/servers", "DEVELOPER")).toBe(false);
+  });
+
+  it("makes organization admins Super Admin only while GitHub says so", () => {
+    const developer = { role: "DEVELOPER" as const, orgAdmin: false, roleBeforeOrgAdmin: null };
+    const promoted = orgAdminRole(developer, true);
+    expect(promoted).toEqual({ orgAdmin: true, role: "SUPER_ADMIN", roleBeforeOrgAdmin: "DEVELOPER" });
+    const again = orgAdminRole({ role: "SUPER_ADMIN", orgAdmin: true, roleBeforeOrgAdmin: "DEVELOPER" }, true);
+    expect(again.roleBeforeOrgAdmin).toBe("DEVELOPER");
+    expect(orgAdminRole({ role: "SUPER_ADMIN", orgAdmin: true, roleBeforeOrgAdmin: "DEVELOPER" }, false)).toEqual({ orgAdmin: false, role: "DEVELOPER", roleBeforeOrgAdmin: null });
+    expect(orgAdminRole(developer, false)).toEqual({});
   });
 
   it("accepts only the company's GitHub account", () => {

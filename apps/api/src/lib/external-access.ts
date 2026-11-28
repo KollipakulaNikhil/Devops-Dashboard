@@ -16,12 +16,19 @@ const ALLOWED = [
   `repositories/${ID}/branches`,
   "checks/latest",
   `checks/reports/${ID}`,
-].map((path) => new RegExp(`^/api/${path}$`));
+].map(rule);
 
-export function externalMayCall(method: string, url: string) {
-  if (method !== "GET") return false;
+/** Extra actions for an outside collaborator who has been made Developer. */
+const DEVELOPER_ACTIONS = [`pull-requests/${ID}/reviews`, `pull-requests/${ID}/rerun-checks`].map(rule);
+
+function rule(path: string) {
+  return new RegExp(`^/api/${path}$`);
+}
+
+export function externalMayCall(method: string, url: string, role = "VIEWER") {
   const path = url.split("?")[0]!.replace(/\/+$/, "");
-  return ALLOWED.some((rule) => rule.test(path));
+  const rules = method === "GET" ? ALLOWED : method === "POST" && role === "DEVELOPER" ? DEVELOPER_ACTIONS : [];
+  return rules.some((r) => r.test(path));
 }
 
 type Scoped = { external: boolean; repoAccess: string[] };

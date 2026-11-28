@@ -3,7 +3,7 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { HttpError, notFound } from "../lib/http.js";
-import { EXTERNAL_LABEL, ROLE_LABELS } from "../lib/rbac.js";
+import { roleLabelFor } from "../lib/rbac.js";
 import { audit, requirePermission } from "../middleware/auth.js";
 import { DEFAULT_SECURITY_POLICY, resolvePolicy } from "../services/scoring.js";
 import { toCsv } from "../services/csv.js";
@@ -207,7 +207,7 @@ securityRouter.get("/access", requirePermission("audit:read"), async (_req, res)
   const [users, events] = await Promise.all([
     prisma.user.findMany({
       orderBy: [{ role: "asc" }, { login: "asc" }],
-      select: { id: true, login: true, name: true, role: true, external: true, active: true, lastLoginAt: true, createdAt: true, githubId: true, githubTokenEnc: true },
+      select: { id: true, login: true, name: true, role: true, external: true, externalRole: true, active: true, lastLoginAt: true, createdAt: true, githubId: true, githubTokenEnc: true },
     }),
     prisma.auditLog.findMany({
       where: { OR: SENSITIVE.map((s) => ({ action: { startsWith: s } })) },
@@ -220,7 +220,7 @@ securityRouter.get("/access", requirePermission("audit:read"), async (_req, res)
   res.json({
     users: users.map(({ githubTokenEnc, ...u }) => ({
       ...u,
-      roleLabel: u.external ? EXTERNAL_LABEL : ROLE_LABELS[u.role],
+      roleLabel: roleLabelFor(u),
       hasGithubToken: Boolean(githubTokenEnc),
       localOnly: u.githubId == null,
       stale: u.active && (!u.lastLoginAt || u.lastLoginAt.getTime() < stale),

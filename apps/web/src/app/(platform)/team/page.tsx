@@ -53,7 +53,16 @@ export default function TeamPage() {
                   </Td>
                   <Td>
                     {u.external ? (
-                      <Badge>Outside collaborator</Badge>
+                      <div className="flex items-center gap-2">
+                        {can("users:admin") && u.id !== me.user.id ? (
+                          <Select value={u.externalRole} onChange={(e) => update(u.id, { role: e.target.value as Role })} aria-label={`Role for ${u.login}`}>
+                            {ROLES.filter(([r]) => r === "VIEWER" || r === "DEVELOPER").map(([r, l]) => <option key={r} value={r}>{l}</option>)}
+                          </Select>
+                        ) : <Badge tone="primary">{ROLES.find(([r]) => r === u.externalRole)?.[1]}</Badge>}
+                        <Badge>Outside collaborator</Badge>
+                      </div>
+                    ) : u.orgAdmin ? (
+                      <div className="flex items-center gap-2"><Badge tone="primary">Super Admin</Badge><Badge>GitHub org admin</Badge></div>
                     ) : can("users:admin") && u.id !== me.user.id ? (
                       <Select value={u.role} onChange={(e) => update(u.id, { role: e.target.value as Role })} aria-label={`Role for ${u.login}`}>
                         {ROLES.map(([r, l]) => <option key={r} value={r}>{l}</option>)}

@@ -4,7 +4,7 @@ import { installationOctokit } from "../lib/github.js";
 import { prisma } from "../lib/prisma.js";
 
 /** How long GitHub's answer is trusted before access is checked again. */
-const REFRESH_MS = 10 * 60 * 1000;
+export const REFRESH_MS = 10 * 60 * 1000;
 
 /**
  * Ids of the connected organization repositories the GitHub user collaborates

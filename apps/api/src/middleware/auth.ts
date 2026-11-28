@@ -7,6 +7,7 @@ import { HttpError } from "../lib/http.js";
 import { permissionsFor, type Permission } from "../lib/rbac.js";
 import { externalMayCall } from "../lib/external-access.js";
 import { withFreshAccess } from "../services/external-access.js";
+import { withCurrentOrgRole } from "../services/org-admin.js";
 
 export const SESSION_COOKIE = "accesco_session";
 
@@ -42,8 +43,9 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
   try {
     let user = await prisma.user.findUnique({ where: { id: sub } });
     if (!user || !user.active) return next(new HttpError(401, "Account disabled or missing"));
+    if (user.orgAdmin && !user.external) user = await withCurrentOrgRole(user);
     if (user.external) {
-      if (!externalMayCall(req.method, req.originalUrl)) return next(new HttpError(403, "Not available to outside collaborators"));
+      if (!externalMayCall(req.method, req.originalUrl, user.externalRole)) return next(new HttpError(403, "Not available to outside collaborators"));
       user = await withFreshAccess(user).catch((err: Error) => {
         console.warn(`Could not refresh repository access for ${sub}: ${err.message}`);
         throw new HttpError(503, "Couldn't confirm your repository access with GitHub. Try again shortly.");

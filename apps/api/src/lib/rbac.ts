@@ -91,11 +91,31 @@ export const ROLE_LABELS: Record<Role, string> = {
   VIEWER: "Viewer",
 };
 
-/** Outside collaborators: read-only, whatever role is stored. See lib/external-access.ts. */
-const EXTERNAL_PERMISSIONS: readonly Permission[] = ["projects:read", "prs:read", "checks:read"];
+/**
+ * Outside collaborators can only be Viewer or Developer, always within their own
+ * repositories (see lib/external-access.ts). Developer adds reviews and re-running checks.
+ */
+export const EXTERNAL_ROLES = ["VIEWER", "DEVELOPER"] as const;
 export const EXTERNAL_LABEL = "Outside collaborator";
 
-export const permissionsFor = (user: { role: Role; external: boolean }) => (user.external ? EXTERNAL_PERMISSIONS : ROLE_PERMISSIONS[user.role]);
+const EXTERNAL_VIEWER: readonly Permission[] = ["projects:read", "prs:read", "checks:read"];
+const EXTERNAL_DEVELOPER: readonly Permission[] = [...EXTERNAL_VIEWER, "prs:review", "checks:rerun"];
+
+type Roles = { role: Role; external: boolean; externalRole: Role };
+
+export const permissionsFor = (user: Roles) =>
+  !user.external ? ROLE_PERMISSIONS[user.role] : user.externalRole === "DEVELOPER" ? EXTERNAL_DEVELOPER : EXTERNAL_VIEWER;
+
+export const roleLabelFor = (user: Roles) => (user.external ? `${EXTERNAL_LABEL} · ${ROLE_LABELS[user.externalRole]}` : ROLE_LABELS[user.role]);
+
+/** Role fields to store, given whether GitHub says the user administers the organization. */
+export function orgAdminRole(user: { role: Role; orgAdmin: boolean; roleBeforeOrgAdmin: Role | null }, isAdmin: boolean) {
+  if (isAdmin) {
+    return { orgAdmin: true, role: "SUPER_ADMIN" as Role, roleBeforeOrgAdmin: user.orgAdmin ? user.roleBeforeOrgAdmin : user.role };
+  }
+  if (!user.orgAdmin) return {};
+  return { orgAdmin: false, role: user.roleBeforeOrgAdmin ?? ("DEVELOPER" as Role), roleBeforeOrgAdmin: null };
+}
 
 export function can(role: Role, permission: Permission): boolean {
   return ROLE_PERMISSIONS[role].includes(permission);

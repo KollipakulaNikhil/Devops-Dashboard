@@ -113,6 +113,7 @@ function Count({ n, danger }: { n?: number | null; danger?: boolean }) {
 /* ------------------------------------------------------------------ merge gate */
 
 function MergePanel({ pr, onChange }: { pr: PrDetail; onChange: () => void }) {
+  const { me } = useAuth();
   const [method, setMethod] = useState("squash");
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<unknown>(null);
@@ -178,31 +179,33 @@ function MergePanel({ pr, onChange }: { pr: PrDetail; onChange: () => void }) {
                 <RefreshCw className="h-3.5 w-3.5" /> Re-run checks
               </Button>
             </Can>
-            <Can permission="checks:rerun">
-              <Button
-                variant="secondary"
-                size="sm"
-                loading={busy === "ai"}
-                disabled={ai === false}
-                title={ai === false ? "Set ANTHROPIC_API_KEY on the API and enable AI review on the project" : "Ask Claude for advisory suggestions. They never affect the score or the gate."}
-                onClick={async () => {
-                  setBusy("ai");
-                  setErr(null);
-                  setAiNote(null);
-                  try {
-                    const r = await api<{ findings: unknown[]; skipped: string[] }>(`/pull-requests/${pr.id}/ai-review`, { method: "POST" });
-                    setAiNote(`AI review added ${r.findings.length} advisory suggestion(s)${r.skipped.length ? `; skipped ${r.skipped.length} file(s)` : ""}. See the Findings tab.`);
-                    onChange();
-                  } catch (e) {
-                    setErr(e);
-                  } finally {
-                    setBusy(null);
-                  }
-                }}
-              >
-                <Bot className="h-3.5 w-3.5" /> AI review
-              </Button>
-            </Can>
+            {!me.user.external && (
+              <Can permission="checks:rerun">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={busy === "ai"}
+                  disabled={ai === false}
+                  title={ai === false ? "Set ANTHROPIC_API_KEY on the API and enable AI review on the project" : "Ask Claude for advisory suggestions. They never affect the score or the gate."}
+                  onClick={async () => {
+                    setBusy("ai");
+                    setErr(null);
+                    setAiNote(null);
+                    try {
+                      const r = await api<{ findings: unknown[]; skipped: string[] }>(`/pull-requests/${pr.id}/ai-review`, { method: "POST" });
+                      setAiNote(`AI review added ${r.findings.length} advisory suggestion(s)${r.skipped.length ? `; skipped ${r.skipped.length} file(s)` : ""}. See the Findings tab.`);
+                      onChange();
+                    } catch (e) {
+                      setErr(e);
+                    } finally {
+                      setBusy(null);
+                    }
+                  }}
+                >
+                  <Bot className="h-3.5 w-3.5" /> AI review
+                </Button>
+              </Can>
+            )}
             {aiNote && <p className="w-full text-xs text-muted-foreground">{aiNote}</p>}
             <Can permission="prs:merge">
               <Button variant="ghost" size="sm" className="text-danger" loading={busy === "close"} onClick={() => run("close", `/pull-requests/${pr.id}/close`)}>
@@ -285,7 +288,7 @@ function ReviewPanel({ pr, onChange }: { pr: PrDetail; onChange: () => void }) {
               <Button size="sm" variant="success" disabled={own} title={own ? "You cannot approve your own PR" : undefined} onClick={() => setDialog("APPROVE")}>Approve</Button>
               <Button size="sm" variant="secondary" onClick={() => setDialog("REQUEST_CHANGES")}>Request changes</Button>
               <Button size="sm" variant="ghost" onClick={() => setDialog("COMMENT")}><MessageSquare className="h-3.5 w-3.5" /> Comment</Button>
-              <Button size="sm" variant="ghost" onClick={() => setDialog("reviewers")}><UserPlus className="h-3.5 w-3.5" /> Assign</Button>
+              {!me.user.external && <Button size="sm" variant="ghost" onClick={() => setDialog("reviewers")}><UserPlus className="h-3.5 w-3.5" /> Assign</Button>}
             </div>
             {!me.user.hasGithubToken && <p className="text-xs text-warning">Sign in with GitHub to review. Reviews are submitted as you, never by the platform.</p>}
           </Can>

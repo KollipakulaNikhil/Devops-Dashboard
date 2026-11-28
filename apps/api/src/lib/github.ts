@@ -26,18 +26,19 @@ export async function installationOctokit(installationGithubId: number): Promise
 }
 
 /**
- * Whether the user belongs to the organization. False only when GitHub says
- * they don't; any other failure throws, so a member is never treated as an
- * outsider because GitHub was unreachable.
+ * The user's role in the organization, or null if they aren't an active member.
+ * Throws if GitHub can't answer, so a member is never treated as an outsider
+ * because GitHub was unreachable.
  */
-export async function isOrgMember(org: string, username: string): Promise<boolean> {
+export async function orgRole(org: string, username: string): Promise<"admin" | "member" | null> {
   const { data } = await githubApp().octokit.rest.apps.getOrgInstallation({ org });
   const octokit = await installationOctokit(data.id);
   try {
-    await octokit.rest.orgs.checkMembershipForUser({ org, username });
-    return true;
+    const { data: membership } = await octokit.rest.orgs.getMembershipForUser({ org, username });
+    if (membership.state !== "active") return null;
+    return membership.role === "admin" ? "admin" : membership.role === "member" ? "member" : null;
   } catch (err) {
-    if ((err as { status?: number }).status === 404) return false;
+    if ((err as { status?: number }).status === 404) return null;
     throw err;
   }
 }
